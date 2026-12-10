@@ -2619,10 +2619,13 @@ internal sealed class VeloWindow : Form
                         _pendingUpdateZipUrl = asset.GetProperty("browser_download_url").GetString();
                         _pendingUpdateTag = tag;
                         _shieldPopover.UpdateAvailable = true;
-                        _shieldPopover.UpdateStatusText = $"Install Update {tag}";
+                        _shieldPopover.UpdateStatusText = $"Updating to {tag}...";
                         _shieldBtn.HasActiveBadge = true;
                         _shieldBtn.Invalidate();
                         if (_shieldPopover.Visible) _shieldPopover.Invalidate();
+
+                        // Automatically download, install & restart into the new version
+                        await HandleUpdateActionAsync();
                         return;
                     }
                 }
