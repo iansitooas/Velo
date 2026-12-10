@@ -884,6 +884,7 @@ internal sealed class VeloShieldPopover : Control
 
     private GraphicsPath? _cachedCard;
     private int _hoverSwatch = -1;
+    private bool _hoverDefaultBtn;
     private bool _hoverUpdateBtn;
 
     public long BlockedCount { get; set; }
@@ -895,6 +896,7 @@ internal sealed class VeloShieldPopover : Control
     public Color ActiveThemeColor { get; set; } = PresetColors[0];
 
     public event Action<Color>? ThemeColorSelected;
+    public event Action? SetDefaultBrowserRequested;
     public event Action? UpdateActionRequested;
 
     public VeloShieldPopover()
@@ -910,7 +912,8 @@ internal sealed class VeloShieldPopover : Control
     }
 
     private RectangleF GetSwatchBounds(int index) => new(16f + index * 38f, 166f, 26f, 26f);
-    private Rectangle UpdateBtnBounds => new(14, 202, Width - 28, 26);
+    private Rectangle DefaultBtnBounds => new(14, 202, 96, 26);
+    private Rectangle UpdateBtnBounds => new(116, 202, Width - 130, 26);
 
     protected override void OnResize(EventArgs e)
     {
@@ -936,10 +939,12 @@ internal sealed class VeloShieldPopover : Control
                 break;
             }
         }
+        bool defHov = DefaultBtnBounds.Contains(e.Location);
         bool updHov = UpdateBtnBounds.Contains(e.Location);
-        if (hov != _hoverSwatch || updHov != _hoverUpdateBtn)
+        if (hov != _hoverSwatch || defHov != _hoverDefaultBtn || updHov != _hoverUpdateBtn)
         {
             _hoverSwatch = hov;
+            _hoverDefaultBtn = defHov;
             _hoverUpdateBtn = updHov;
             Invalidate();
         }
@@ -949,6 +954,7 @@ internal sealed class VeloShieldPopover : Control
     protected override void OnMouseLeave(EventArgs e)
     {
         _hoverSwatch = -1;
+        _hoverDefaultBtn = false;
         _hoverUpdateBtn = false;
         Invalidate();
         base.OnMouseLeave(e);
@@ -957,6 +963,12 @@ internal sealed class VeloShieldPopover : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
+
+        if (DefaultBtnBounds.Contains(e.Location))
+        {
+            SetDefaultBrowserRequested?.Invoke();
+            return;
+        }
 
         if (UpdateBtnBounds.Contains(e.Location))
         {
@@ -1052,6 +1064,13 @@ internal sealed class VeloShieldPopover : Control
             g.DrawLine(cp, ccx, ccy - 4.5f, ccx, ccy + 4.5f);
             g.DrawEllipse(cp, customSw);
         }
+
+        VeloDownloadsPopover.DrawHeaderChip(
+            g,
+            DefaultBtnBounds,
+            "Set Default",
+            _hoverDefaultBtn,
+            false);
 
         VeloDownloadsPopover.DrawHeaderChip(
             g,
@@ -1743,6 +1762,7 @@ internal sealed class VeloWindow : Form
 
         _shieldPopover = new VeloShieldPopover();
         _shieldPopover.ThemeColorSelected += color => ApplyAndSaveThemeColor(color);
+        _shieldPopover.SetDefaultBrowserRequested += () => OpenDefaultBrowserSettings();
         _shieldPopover.UpdateActionRequested += async () => await HandleUpdateActionAsync();
 
         Controls.Add(_downloadsPopover);
@@ -2520,6 +2540,30 @@ internal sealed class VeloWindow : Form
         tab.TabPill.Invalidate();
     }
 
+    private void OpenDefaultBrowserSettings()
+    {
+        HideAllPopovers();
+        Program.EnsureRegisteredAsWindowsBrowser();
+        try
+        {
+            Process.Start(new ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=Velo")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("ms-settings:defaultapps")
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+        }
+    }
+
     private string? _pendingUpdateZipUrl;
     private string? _pendingUpdateTag;
     private bool _isUpdating;
@@ -2782,7 +2826,7 @@ internal static class Program
     }
 
     // Registers Velo in HKCU so it appears in Windows Settings -> Default Apps (no admin required)
-    private static void EnsureRegisteredAsWindowsBrowser()
+    internal static void EnsureRegisteredAsWindowsBrowser()
     {
         try
         {

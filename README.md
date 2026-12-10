@@ -4,6 +4,24 @@ Un fork minimalista y extremo de **Chromium Stable** diseñado para **arrancar e
 
 ---
 
+## Instalación Fácil (Windows 10 / 11)
+
+### Opción 1: Instalación en 1 comando (Recomendada)
+Abrí **PowerShell** y pegá este comando (descarga la última versión desde GitHub Releases, crea el acceso directo en el Escritorio y Menú Inicio, y abre **Velo**):
+
+```powershell
+irm https://raw.githubusercontent.com/iansitooas/Velo/main/install_velo.ps1 | iex
+```
+
+### Opción 2: Descarga Manual (Portable)
+1. Descargá **`Velo-win-x64.zip`** desde la sección **[Releases](https://github.com/iansitooas/Velo/releases/latest)**.
+2. Descomprimí el `.zip` y ejecutá **`Velo.exe`**.
+3. Para ponerlo como **navegador predeterminado**, abrí el ícono del **Escudo (`🛡️`)** arriba a la derecha y tocá **`Set Default`**.
+
+*(Las actualizaciones futuras se descargan e instalan con 1 clic desde el mismo panel del Escudo).*
+
+---
+
 ## Arquitectura y Decisiones de Ingeniería
 
 | Objetivo | Implementación Técnica en Velo |
