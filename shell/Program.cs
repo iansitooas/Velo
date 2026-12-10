@@ -134,6 +134,35 @@ internal static class UiPalette
     public static readonly Pen PenLockEmerald = new(Color.FromArgb(110, 231, 183), 1.5f) { LineJoin = LineJoin.Round };
     public static readonly Pen PenSearchIcon = new(Color.FromArgb(148, 163, 194), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
 
+    public static readonly SolidBrush BrushTextPrimary = new(Color.FromArgb(241, 245, 255));
+    public static readonly SolidBrush BrushTextMuted = new(Color.FromArgb(164, 176, 200));
+    public static readonly SolidBrush BrushTextSubtle = new(Color.FromArgb(136, 148, 172));
+    public static readonly SolidBrush BrushTextEmerald = new(Color.FromArgb(110, 231, 183));
+    public static readonly SolidBrush BrushTextSky = new(Color.FromArgb(56, 189, 248));
+    public static readonly SolidBrush BrushTextIndigo = new(Color.FromArgb(165, 180, 252));
+
+    public static readonly StringFormat FormatLeftEllipsis = new()
+    {
+        Alignment = StringAlignment.Near,
+        LineAlignment = StringAlignment.Center,
+        Trimming = StringTrimming.EllipsisCharacter,
+        FormatFlags = StringFormatFlags.NoWrap
+    };
+
+    public static readonly StringFormat FormatRight = new()
+    {
+        Alignment = StringAlignment.Far,
+        LineAlignment = StringAlignment.Center,
+        FormatFlags = StringFormatFlags.NoWrap
+    };
+
+    public static readonly StringFormat FormatCenter = new()
+    {
+        Alignment = StringAlignment.Center,
+        LineAlignment = StringAlignment.Center,
+        FormatFlags = StringFormatFlags.NoWrap
+    };
+
     public static Color Blend(Color a, Color b, float t)
     {
         int r = (int)Math.Clamp(a.R + (b.R - a.R) * t, 0, 255);
@@ -747,13 +776,13 @@ internal sealed class VeloDownloadsPopover : Control
     {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
         _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
         g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
 
-        TextRenderer.DrawText(g, "Downloads", UiPalette.FontTitleBold, new Point(14, 13), Color.FromArgb(240, 245, 255));
+        g.DrawString("Downloads", UiPalette.FontTitleBold, UiPalette.BrushTextPrimary, new RectangleF(14, 10, 140, 26), UiPalette.FormatLeftEllipsis);
 
         DrawHeaderChip(g, OpenFolderHeaderBounds, "Folder", _hoverOpenFolderHeader, false);
         DrawHeaderChip(g, ClearHeaderBounds, "Clear", _hoverClearHeader, false);
@@ -762,13 +791,12 @@ internal sealed class VeloDownloadsPopover : Control
 
         if (_entries.Count == 0)
         {
-            TextRenderer.DrawText(
-                g,
+            g.DrawString(
                 "No downloads in this session",
                 UiPalette.FontSub,
-                new Rectangle(0, 46, Width, Height - 50),
-                Color.FromArgb(130, 142, 166),
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                UiPalette.BrushTextSubtle,
+                new RectangleF(0, 46, Width, Height - 50),
+                UiPalette.FormatCenter);
             return;
         }
 
@@ -780,14 +808,8 @@ internal sealed class VeloDownloadsPopover : Control
 
             g.FillPath(i == _hoveredIndex ? UiPalette.BrushRowHover : UiPalette.BrushRowIdle, rowPath);
 
-            var nameRect = new Rectangle(rowRect.X + 10, rowRect.Y + 5, rowRect.Width - 48, 18);
-            TextRenderer.DrawText(
-                g,
-                item.FileName,
-                UiPalette.FontFile,
-                nameRect,
-                Color.FromArgb(236, 242, 255),
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            var nameRect = new RectangleF(rowRect.X + 10, rowRect.Y + 4, rowRect.Width - 48, 18);
+            g.DrawString(item.FileName, UiPalette.FontFile, UiPalette.BrushTextPrimary, nameRect, UiPalette.FormatLeftEllipsis);
 
             var barBgRect = new RectangleF(rowRect.X + 10, rowRect.Y + 26, rowRect.Width - 52, 5f);
             using (GraphicsPath barBgPath = UiGeometry.CreateRoundedRect(barBgRect, 2.5f))
@@ -818,14 +840,8 @@ internal sealed class VeloDownloadsPopover : Control
                     : $"{UiGeometry.FormatBytes(item.BytesReceived)} · Downloading..."
             };
 
-            var subRect = new Rectangle(rowRect.X + 10, rowRect.Y + 32, rowRect.Width - 48, 16);
-            TextRenderer.DrawText(
-                g,
-                statusText,
-                UiPalette.FontSub,
-                subRect,
-                Color.FromArgb(152, 164, 188),
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            var subRect = new RectangleF(rowRect.X + 10, rowRect.Y + 32, rowRect.Width - 48, 16);
+            g.DrawString(statusText, UiPalette.FontSub, UiPalette.BrushTextMuted, subRect, UiPalette.FormatLeftEllipsis);
 
             Rectangle actRect = GetRowActionBounds(i);
             if (i == _hoveredIndex && _hoverActionBtn)
@@ -860,13 +876,8 @@ internal sealed class VeloDownloadsPopover : Control
         using GraphicsPath path = UiGeometry.CreateRoundedRect(bounds, 7f);
         SolidBrush bg = hovered ? UiPalette.BrushChipHover : (activeToggle ? UiPalette.BrushChipActive : UiPalette.BrushChipIdle);
         g.FillPath(bg, path);
-        TextRenderer.DrawText(
-            g,
-            text,
-            UiPalette.FontChip,
-            bounds,
-            activeToggle ? Color.FromArgb(110, 231, 183) : (hovered ? Color.White : Color.FromArgb(180, 192, 216)),
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        SolidBrush fg = activeToggle ? UiPalette.BrushTextEmerald : (hovered ? UiPalette.BrushTextPrimary : UiPalette.BrushTextMuted);
+        g.DrawString(text, UiPalette.FontChip, fg, bounds, UiPalette.FormatCenter);
     }
 }
 
@@ -1007,7 +1018,7 @@ internal sealed class VeloShieldPopover : Control
     {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
         _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
@@ -1025,16 +1036,16 @@ internal sealed class VeloShieldPopover : Control
             new PointF(sx - 5.2f, sy - 3.8f)
         });
 
-        TextRenderer.DrawText(g, "Velo Shield · AVX2 Engine", UiPalette.FontTitleBold, new Point(34, 14), Color.FromArgb(240, 245, 255));
+        g.DrawString("Velo Shield · AVX2 Engine", UiPalette.FontTitleBold, UiPalette.BrushTextPrimary, new RectangleF(34, 11, Width - 48, 24), UiPalette.FormatLeftEllipsis);
         g.DrawLine(UiPalette.PenDivider, 14, 42, Width - 14, 42);
 
-        DrawStatRow(g, 50, "Ads & Trackers Blocked", $"{BlockedCount}", Color.FromArgb(110, 231, 183));
-        DrawStatRow(g, 74, "Frozen Tabs (30s idle)", $"❄️ {FrozenTabsCount}", Color.FromArgb(56, 189, 248));
-        DrawStatRow(g, 98, "Shell RAM Footprint", $"{ShellRamMb} MB", Color.FromArgb(226, 232, 248));
-        DrawStatRow(g, 122, "Cold Startup Time", $"{BootMs} ms", Color.FromArgb(165, 180, 252));
+        DrawStatRow(g, 48, "Ads & Trackers Blocked", $"{BlockedCount}", UiPalette.BrushTextEmerald);
+        DrawStatRow(g, 72, "Frozen Tabs (30s idle)", $"* {FrozenTabsCount}", UiPalette.BrushTextSky);
+        DrawStatRow(g, 96, "Shell RAM Footprint", $"{ShellRamMb} MB", UiPalette.BrushTextPrimary);
+        DrawStatRow(g, 120, "Cold Startup Time", $"{BootMs} ms", UiPalette.BrushTextIndigo);
 
-        g.DrawLine(UiPalette.PenDivider, 14, 150, Width - 14, 150);
-        TextRenderer.DrawText(g, "Theme Color", UiPalette.FontSub, new Point(14, 153), Color.FromArgb(152, 164, 188));
+        g.DrawLine(UiPalette.PenDivider, 14, 148, Width - 14, 148);
+        g.DrawString("Theme Color", UiPalette.FontSub, UiPalette.BrushTextSubtle, new RectangleF(14, 149, 120, 16), UiPalette.FormatLeftEllipsis);
 
         for (int i = 0; i < PresetColors.Length; i++)
         {
@@ -1050,7 +1061,6 @@ internal sealed class VeloShieldPopover : Control
             }
         }
 
-        // 6th swatch: Custom '+' color picker button
         RectangleF customSw = GetSwatchBounds(5);
         using (var cb = new SolidBrush(Color.FromArgb(36, 42, 58)))
         {
@@ -1080,11 +1090,10 @@ internal sealed class VeloShieldPopover : Control
             UpdateAvailable);
     }
 
-    private void DrawStatRow(Graphics g, int y, string label, string value, Color valueColor)
+    private void DrawStatRow(Graphics g, int y, string label, string value, SolidBrush valueBrush)
     {
-        TextRenderer.DrawText(g, label, UiPalette.FontRowRegular, new Point(14, y), Color.FromArgb(164, 176, 200));
-        Size valSize = TextRenderer.MeasureText(g, value, UiPalette.FontRowBold);
-        TextRenderer.DrawText(g, value, UiPalette.FontRowBold, new Point(Width - valSize.Width - 14, y), valueColor);
+        g.DrawString(label, UiPalette.FontRowRegular, UiPalette.BrushTextMuted, new RectangleF(14, y, Width - 90, 20), UiPalette.FormatLeftEllipsis);
+        g.DrawString(value, UiPalette.FontRowBold, valueBrush, new RectangleF(Width - 96, y, 82, 20), UiPalette.FormatRight);
     }
 }
 
@@ -1172,7 +1181,7 @@ internal sealed class RoundedTabPill : Control
     {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
         _cachedPill ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 1f, Width - 1f, Height - 2f), 10f);
 
@@ -1198,18 +1207,14 @@ internal sealed class RoundedTabPill : Control
             textLeft = 21f;
         }
 
-        Color textColor = IsActiveTab
-            ? Color.FromArgb(241, 245, 255)
-            : Color.FromArgb(160, 170, 190);
-
-        var textRect = new Rectangle((int)textLeft, 0, Width - (int)textLeft - 28, Height);
-        TextRenderer.DrawText(
-            g,
+        // Pure GDI+ DrawString writes full alpha=255 so text never disappears on transparent controls
+        var textRect = new RectangleF(textLeft, 0, Math.Max(20f, Width - textLeft - 28f), Height);
+        g.DrawString(
             Text,
             Font,
+            IsActiveTab ? UiPalette.BrushTextPrimary : UiPalette.BrushTextMuted,
             textRect,
-            textColor,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            UiPalette.FormatLeftEllipsis);
 
         RectangleF closeRect = CloseButtonBounds;
         if (_closeHovered)
@@ -1530,18 +1535,12 @@ internal sealed class VeloWindow : Form
         "--enable-tcp-fast-open",
         "--enable-async-dns",
         "--enable-gpu-rasterization",
-        "--enable-zero-copy",
         "--enable-oop-rasterization",
-        "--enable-gpu-memory-buffer-video-frames",
-        "--enable-native-gpu-memory-buffers",
         "--enable-checker-imaging",
-        "--ignore-gpu-blocklist",
         "--enable-accelerated-video-decode",
-        "--enable-accelerated-mjpeg-decode",
         "--enable-direct-composition-video-overlays",
-        "--enable-hardware-overlays=single-fullscreen,single-on-top,underlay",
         "--js-flags=\"--maglev --sparkplug --turbofan --turbo-fast-api-calls --optimize-for-size --concurrent-recompilation --concurrent-marking --parallel-scavenge --lazy-feedback-allocation --wasm-tier-up --max-semi-space-size=8\"",
-        "--enable-features=V8VmFuture,ThreadedPreloadScanner,PrecompileInlineScripts,OptimizeDataUrls,CanvasOopRasterization,RawDraw,UseSkiaRenderer,UiGpuRasterization,CompositeBGColorAnimation,MainThreadCompositingPriority,BlinkHeapCompaction,PartitionAllocMemoryReclaimer,CompressParkableStrings,BackForwardCache,HttpCacheNoVarySearch,AvoidUnnecessaryBeforeUnloadCheckSync,AlignWakeUps,QuickIntensiveWakeUpThrottlingAfterLoading,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
+        "--enable-features=V8VmFuture,ThreadedPreloadScanner,PrecompileInlineScripts,OptimizeDataUrls,CanvasOopRasterization,CompositeBGColorAnimation,MainThreadCompositingPriority,BlinkHeapCompaction,PartitionAllocMemoryReclaimer,CompressParkableStrings,BackForwardCache,HttpCacheNoVarySearch,AvoidUnnecessaryBeforeUnloadCheckSync,AlignWakeUps,QuickIntensiveWakeUpThrottlingAfterLoading,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
         "--disable-features=Prerender2,NoStatePrefetch,NetworkPrediction,SpeculativeServiceWorkerWarmUp,OmniboxTriggerForPrerender2,IsolateOrigins,site-per-process,AutofillServerCommunication,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,Translate,MediaRouter,CalculateNativeWinOcclusion,SafeBrowsing,ChromeLabs,SidePanelPinning,LensOverlay,SpareRendererForSitePerProcess,HeavyAdIntervention,PrivacySandboxSettings4,TopicsAPI,Fledge,AttributionReportingCrossAppWeb"
     });
 
@@ -1610,6 +1609,8 @@ internal sealed class VeloWindow : Form
         }
         catch { }
         FormBorderStyle = FormBorderStyle.None;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        MinimumSize = new Size(720, 460);
         StartPosition = FormStartPosition.CenterScreen;
         Bounds = _restoreBounds;
         BackColor = Color.FromArgb(13, 15, 21);
@@ -1665,7 +1666,11 @@ internal sealed class VeloWindow : Form
         _headerBar.Controls.Add(_minBtn);
         _headerBar.Controls.Add(_maxBtn);
         _headerBar.Controls.Add(_closeBtn);
-        _headerBar.Resize += (_, _) => LayoutWindowControlButtons();
+        _headerBar.Resize += (_, _) =>
+        {
+            LayoutWindowControlButtons();
+            UpdateDynamicTabWidths();
+        };
 
         // 2. Unified Rounded Navigation Toolbar
         _toolbarPanel = new Panel
@@ -2531,6 +2536,21 @@ internal sealed class VeloWindow : Form
         }
         _tabStrip.Controls.Add(_newTabBtn);
         _tabStrip.ResumeLayout();
+        UpdateDynamicTabWidths();
+    }
+
+    private void UpdateDynamicTabWidths()
+    {
+        if (_tabs.Count == 0 || _tabStrip.Width <= 0) return;
+        int available = Math.Max(120, _tabStrip.Width - 46);
+        int perTab = Math.Clamp(available / _tabs.Count - 6, 72, 192);
+        foreach (VeloTab t in _tabs)
+        {
+            if (t.TabPill.Width != perTab)
+            {
+                t.TabPill.Width = perTab;
+            }
+        }
     }
 
     private static void UpdateTabButtonLabel(VeloTab tab)
