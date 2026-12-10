@@ -1,0 +1,2829 @@
+// Copyright 2026 The Velo Authors. All rights reserved.
+// Hyper-Optimized Native Windows Shell for Velo Browser (Blink + V8 + Rust AVX2 FFI)
+// Featuring Tomex "40MB RAM / Chromex Thorium" Optimizations:
+// - Disabled Speculative Page Preloading (`Prerender2`, `NoStatePrefetch`, `NetworkPrediction`) & 0 spare background renderers
+// - Disabled Per-Iframe Site Isolation Overhead (`--disable-site-isolation-trials`, `site-per-process` off, `--renderer-process-limit=4`)
+// - Full Process-Tree RAM Trimming (`K32EmptyWorkingSet` on Velo.exe AND all Chromium child processes)
+// - Secondary `<iframe>` Pruner + YouTube `#cinematics` Ambient Canvas Remover
+// - Interactive Shield Popover Modes: [Pro / Extreme 0-Animation Mode], [YouTube Mobile Lite Mode], and [Purge RAM Now]
+// - 30-second Non-Destructive Tab Freezer (NO 5-minute tab kill)
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.IO.Compression;
+using System.IO.Pipes;
+using System.Linq;
+using System.Net.Http;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Win32;
+
+namespace VeloBrowser;
+
+internal static class NativeWin32
+{
+    public const int WM_NCLBUTTONDOWN = 0x00A1;
+    public const int HT_CAPTION = 0x0002;
+
+    [DllImport("user32.dll")]
+    public static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    public static extern nint SendMessage(nint hWnd, int msg, nint wParam, nint lParam);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool K32EmptyWorkingSet(nint hProcess);
+
+    public static void ApplyModernDarkFrame(nint handle, bool rounded)
+    {
+        try
+        {
+            int darkMode = 1;
+            DwmSetWindowAttribute(handle, 20, ref darkMode, sizeof(int));
+            int cornerPref = rounded ? 2 : 1;
+            DwmSetWindowAttribute(handle, 33, ref cornerPref, sizeof(int));
+        }
+        catch
+        {
+            // Ignore on older builds
+        }
+    }
+
+    // Trims unused pages from both Velo.exe AND all Chromium WebView2 child processes
+    public static void TrimEntireBrowserTreeWorkingSet(bool compactGc = false)
+    {
+        try
+        {
+            if (compactGc)
+            {
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            }
+            using Process proc = Process.GetCurrentProcess();
+            K32EmptyWorkingSet(proc.Handle);
+
+            foreach (Process child in Process.GetProcessesByName("msedgewebview2"))
+            {
+                using (child)
+                {
+                    try { K32EmptyWorkingSet(child.Handle); } catch { }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore if restricted
+        }
+    }
+}
+
+// Pre-allocated static GDI+ resources so OnPaint performs zero Font/Brush/Pen allocations
+internal static class UiPalette
+{
+    public static readonly Font FontTitleBold = new("Segoe UI Semibold", 9.5f, FontStyle.Bold);
+    public static readonly Font FontRowRegular = new("Segoe UI", 9f, FontStyle.Regular);
+    public static readonly Font FontRowBold = new("Segoe UI Semibold", 9f, FontStyle.Bold);
+    public static readonly Font FontChip = new("Segoe UI Semibold", 8f, FontStyle.Regular);
+    public static readonly Font FontFile = new("Segoe UI Semibold", 8.8f, FontStyle.Regular);
+    public static readonly Font FontSub = new("Segoe UI", 7.8f, FontStyle.Regular);
+
+    public static readonly SolidBrush BrushPopoverBg = new(Color.FromArgb(20, 24, 34));
+    public static readonly SolidBrush BrushAddressBg = new(Color.FromArgb(24, 28, 38));
+    public static readonly SolidBrush BrushTabActive = new(Color.FromArgb(30, 35, 48));
+    public static readonly SolidBrush BrushTabHover = new(Color.FromArgb(21, 25, 34));
+    public static readonly SolidBrush BrushTabIdle = new(Color.FromArgb(14, 17, 23));
+    public static readonly SolidBrush BrushCloseHover = new(Color.FromArgb(55, 65, 85));
+    public static readonly SolidBrush BrushFreezeDot = new(Color.FromArgb(56, 189, 248));
+    public static readonly SolidBrush BrushActiveDot = new(Color.FromArgb(99, 102, 241));
+    public static readonly SolidBrush BrushGoHover = new(Color.FromArgb(62, 78, 122));
+    public static readonly SolidBrush BrushGoIdle = new(Color.FromArgb(34, 40, 56));
+    public static readonly SolidBrush BrushRowHover = new(Color.FromArgb(30, 36, 50));
+    public static readonly SolidBrush BrushRowIdle = new(Color.FromArgb(25, 30, 42));
+    public static readonly SolidBrush BrushBarTrack = new(Color.FromArgb(15, 18, 26));
+    public static readonly SolidBrush BrushBarDone = new(Color.FromArgb(110, 231, 183));
+    public static readonly SolidBrush BrushBarError = new(Color.FromArgb(248, 113, 113));
+    public static readonly SolidBrush BrushBarActive = new(Color.FromArgb(56, 189, 248));
+    public static readonly SolidBrush BrushChipHover = new(Color.FromArgb(44, 54, 74));
+    public static readonly SolidBrush BrushChipIdle = new(Color.FromArgb(28, 34, 48));
+    public static readonly SolidBrush BrushChipActive = new(Color.FromArgb(38, 72, 64));
+
+    public static readonly Pen PenPopoverBorder = new(Color.FromArgb(52, 64, 88), 1.2f);
+    public static readonly Pen PenDivider = new(Color.FromArgb(36, 43, 60), 1f);
+    public static readonly Pen PenTabBorderActive = new(Color.FromArgb(62, 74, 102), 1f);
+    public static readonly Pen PenTabBorderHover = new(Color.FromArgb(38, 44, 60), 1f);
+    public static readonly Pen PenTabBorderIdle = new(Color.FromArgb(22, 26, 36), 1f);
+    public static readonly Pen PenAddressFocus = new(Color.FromArgb(99, 122, 255), 1.6f);
+    public static readonly Pen PenAddressIdle = new(Color.FromArgb(44, 52, 70), 1.1f);
+    public static readonly Pen PenShieldEmerald = new(Color.FromArgb(110, 231, 183), 1.75f) { LineJoin = LineJoin.Round };
+    public static readonly Pen PenLockEmerald = new(Color.FromArgb(110, 231, 183), 1.5f) { LineJoin = LineJoin.Round };
+    public static readonly Pen PenSearchIcon = new(Color.FromArgb(148, 163, 194), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+
+    public static Color Blend(Color a, Color b, float t)
+    {
+        int r = (int)Math.Clamp(a.R + (b.R - a.R) * t, 0, 255);
+        int g = (int)Math.Clamp(a.G + (b.G - a.G) * t, 0, 255);
+        int bl = (int)Math.Clamp(a.B + (b.B - a.B) * t, 0, 255);
+        return Color.FromArgb(r, g, bl);
+    }
+
+    public static void ApplyTheme(Color baseColor)
+    {
+        Color header = Blend(baseColor, Color.Black, 0.25f);
+        Color surface = Blend(baseColor, Color.White, 0.08f);
+        Color activeTab = Blend(baseColor, Color.White, 0.14f);
+        Color hoverTab = Blend(baseColor, Color.White, 0.07f);
+        Color border = Blend(baseColor, Color.White, 0.22f);
+
+        BrushPopoverBg.Color = Blend(baseColor, Color.White, 0.05f);
+        BrushAddressBg.Color = surface;
+        BrushTabActive.Color = activeTab;
+        BrushTabHover.Color = hoverTab;
+        BrushTabIdle.Color = header;
+        PenTabBorderActive.Color = border;
+        PenTabBorderHover.Color = Blend(baseColor, Color.White, 0.12f);
+        PenTabBorderIdle.Color = Blend(baseColor, Color.White, 0.05f);
+        PenAddressIdle.Color = border;
+    }
+}
+
+internal static class RustAdblockFfi
+{
+    [DllImport("velo_adblock_rs.dll", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern unsafe bool velo_adblock_should_block(
+        byte* urlPtr, nuint urlLen,
+        byte* hostPtr, nuint hostLen,
+        byte* fpHostPtr, nuint fpHostLen,
+        byte resourceType);
+
+    [DllImport("velo_adblock_rs.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern unsafe byte* velo_adblock_get_cosmetic_css(out nuint outLen);
+
+    // Extracts the hostname slice from an HTTP/HTTPS URL in ~3ns with 0 heap allocations
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ReadOnlySpan<char> ExtractHostSpan(ReadOnlySpan<char> url)
+    {
+        int schemeIdx = url.IndexOf("://".AsSpan(), StringComparison.Ordinal);
+        if (schemeIdx < 0) return ReadOnlySpan<char>.Empty;
+
+        ReadOnlySpan<char> rest = url[(schemeIdx + 3)..];
+        int endIdx = rest.IndexOfAny("/:?#".AsSpan());
+        if (endIdx >= 0) rest = rest[..endIdx];
+
+        int atIdx = rest.LastIndexOf('@');
+        if (atIdx >= 0) rest = rest[(atIdx + 1)..];
+
+        return rest;
+    }
+
+    // Zero-heap-allocation hot path using stackalloc spans
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe bool ShouldBlock(
+        ReadOnlySpan<char> url,
+        ReadOnlySpan<char> host,
+        ReadOnlySpan<char> firstPartyHost,
+        byte resourceType)
+    {
+        if (host.IsEmpty) return false;
+        if (url.Length > 512) url = url[..512];
+        if (host.Length > 253) host = host[..253];
+        if (firstPartyHost.Length > 253) firstPartyHost = firstPartyHost[..253];
+
+        Span<byte> urlBuf = stackalloc byte[1024];
+        Span<byte> hostBuf = stackalloc byte[256];
+        Span<byte> fpBuf = stackalloc byte[256];
+
+        int uLen = Encoding.UTF8.GetBytes(url, urlBuf);
+        int hLen = Encoding.UTF8.GetBytes(host, hostBuf);
+        int fLen = firstPartyHost.IsEmpty ? 0 : Encoding.UTF8.GetBytes(firstPartyHost, fpBuf);
+
+        fixed (byte* uPtr = urlBuf)
+        fixed (byte* hPtr = hostBuf)
+        fixed (byte* fPtr = fpBuf)
+        {
+            return velo_adblock_should_block(
+                uPtr, (nuint)uLen,
+                hPtr, (nuint)hLen,
+                fPtr, (nuint)fLen,
+                resourceType);
+        }
+    }
+
+    public static unsafe string GetEngineScriptlet()
+    {
+        byte* ptr = velo_adblock_get_cosmetic_css(out nuint len);
+        if (ptr == null || len == 0) return string.Empty;
+        return Encoding.UTF8.GetString(ptr, (int)len);
+    }
+}
+
+internal static class UiGeometry
+{
+    public static GraphicsPath CreateRoundedRect(RectangleF rect, float radius)
+    {
+        float d = radius * 2f;
+        var path = new GraphicsPath();
+        if (radius <= 0.5f || rect.Width <= 0 || rect.Height <= 0)
+        {
+            path.AddRectangle(rect);
+            return path;
+        }
+        if (d > rect.Width) d = rect.Width;
+        if (d > rect.Height) d = rect.Height;
+
+        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    public static string FormatBytes(long bytes)
+    {
+        if (bytes <= 0) return "0 B";
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024.0):F1} MB";
+        return $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB";
+    }
+}
+
+internal enum VectorIconKind
+{
+    Back,
+    Forward,
+    Reload,
+    Plus,
+    Downloads,
+    Shield,
+    Minimize,
+    Maximize,
+    Restore,
+    CloseWindow
+}
+
+// Custom anti-aliased rounded button with cached GraphicsPath and crisp vector icons
+internal sealed class VectorIconButton : Control
+{
+    private bool _hovered;
+    private bool _pressed;
+    private GraphicsPath? _cachedPath;
+
+    public VectorIconKind IconKind { get; set; }
+    public bool IsActiveToggle { get; set; }
+    public bool HasActiveBadge { get; set; }
+    public float CornerRadius { get; set; } = 10f;
+    public Color NormalBg { get; set; } = Color.Transparent;
+    public Color HoverBg { get; set; } = Color.FromArgb(34, 40, 54);
+    public Color PressBg { get; set; } = Color.FromArgb(46, 54, 72);
+    public Color IconColor { get; set; } = Color.FromArgb(226, 232, 244);
+    public Color DisabledIconColor { get; set; } = Color.FromArgb(88, 96, 114);
+
+    public VectorIconButton(VectorIconKind kind, int width = 34, int height = 32)
+    {
+        IconKind = kind;
+        Size = new Size(width, height);
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        _cachedPath?.Dispose();
+        _cachedPath = null;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _cachedPath?.Dispose();
+        base.Dispose(disposing);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hovered = true;
+        Invalidate();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hovered = false;
+        _pressed = false;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            _pressed = true;
+            Invalidate();
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        _pressed = false;
+        Invalidate();
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        Color bg = !Enabled ? NormalBg : (_pressed || IsActiveToggle ? PressBg : (_hovered ? HoverBg : NormalBg));
+        if (bg.A > 0)
+        {
+            _cachedPath ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), CornerRadius);
+            using var brush = new SolidBrush(bg);
+            g.FillPath(brush, _cachedPath);
+
+            if (IconKind == VectorIconKind.Shield || IconKind == VectorIconKind.Downloads)
+            {
+                Color borderCol = IsActiveToggle
+                    ? (IconKind == VectorIconKind.Shield ? Color.FromArgb(110, 231, 183) : Color.FromArgb(56, 189, 248))
+                    : Color.FromArgb(36, 44, 60);
+                using var borderPen = new Pen(borderCol, 1f);
+                g.DrawPath(borderPen, _cachedPath);
+            }
+        }
+
+        Color fg = Enabled ? IconColor : DisabledIconColor;
+        if (_hovered && IconKind == VectorIconKind.CloseWindow)
+        {
+            fg = Color.White;
+        }
+
+        using var pen = new Pen(fg, 1.85f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+
+        float cx = Width / 2f;
+        float cy = Height / 2f;
+
+        switch (IconKind)
+        {
+            case VectorIconKind.Back:
+                g.DrawLine(pen, cx + 5f, cy, cx - 5f, cy);
+                g.DrawLines(pen, new[]
+                {
+                    new PointF(cx - 1f, cy - 4.5f),
+                    new PointF(cx - 5.5f, cy),
+                    new PointF(cx - 1f, cy + 4.5f)
+                });
+                break;
+
+            case VectorIconKind.Forward:
+                g.DrawLine(pen, cx - 5f, cy, cx + 5f, cy);
+                g.DrawLines(pen, new[]
+                {
+                    new PointF(cx + 1f, cy - 4.5f),
+                    new PointF(cx + 5.5f, cy),
+                    new PointF(cx + 1f, cy + 4.5f)
+                });
+                break;
+
+            case VectorIconKind.Reload:
+                g.DrawArc(pen, cx - 5.5f, cy - 5.5f, 11f, 11f, 35f, 290f);
+                g.DrawLines(pen, new[]
+                {
+                    new PointF(cx + 2.2f, cy - 6.2f),
+                    new PointF(cx + 5.8f, cy - 3.0f),
+                    new PointF(cx + 1.5f, cy - 2.2f)
+                });
+                break;
+
+            case VectorIconKind.Plus:
+                g.DrawLine(pen, cx - 4.5f, cy, cx + 4.5f, cy);
+                g.DrawLine(pen, cx, cy - 4.5f, cx, cy + 4.5f);
+                break;
+
+            case VectorIconKind.Downloads:
+                Color dlColor = HasActiveBadge ? Color.FromArgb(56, 189, 248) : Color.FromArgb(216, 226, 246);
+                using (var dlPen = new Pen(dlColor, 1.75f)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round,
+                    LineJoin = LineJoin.Round
+                })
+                {
+                    g.DrawLine(dlPen, cx, cy - 6.2f, cx, cy + 2.5f);
+                    g.DrawLines(dlPen, new[]
+                    {
+                        new PointF(cx - 3.8f, cy - 1.0f),
+                        new PointF(cx, cy + 2.8f),
+                        new PointF(cx + 3.8f, cy - 1.0f)
+                    });
+                    g.DrawLines(dlPen, new[]
+                    {
+                        new PointF(cx - 5.8f, cy + 3.2f),
+                        new PointF(cx - 5.8f, cy + 6.0f),
+                        new PointF(cx + 5.8f, cy + 6.0f),
+                        new PointF(cx + 5.8f, cy + 3.2f)
+                    });
+                }
+                if (HasActiveBadge)
+                {
+                    g.FillEllipse(UiPalette.BrushFreezeDot, Width - 10f, 5f, 5.5f, 5.5f);
+                }
+                break;
+
+            case VectorIconKind.Shield:
+                g.DrawPolygon(UiPalette.PenShieldEmerald, new[]
+                {
+                    new PointF(cx, cy - 6.8f),
+                    new PointF(cx + 5.8f, cy - 4.4f),
+                    new PointF(cx + 4.8f, cy + 2.6f),
+                    new PointF(cx, cy + 7.0f),
+                    new PointF(cx - 4.8f, cy + 2.6f),
+                    new PointF(cx - 5.8f, cy - 4.4f)
+                });
+                if (HasActiveBadge)
+                {
+                    g.FillEllipse(UiPalette.BrushFreezeDot, Width - 10f, 5f, 5.5f, 5.5f);
+                }
+                break;
+
+            case VectorIconKind.Minimize:
+                g.DrawLine(pen, cx - 5f, cy, cx + 5f, cy);
+                break;
+
+            case VectorIconKind.Maximize:
+                using (var thinPen = new Pen(fg, 1.5f) { LineJoin = LineJoin.Round })
+                using (GraphicsPath box = UiGeometry.CreateRoundedRect(new RectangleF(cx - 4.5f, cy - 4.5f, 9f, 9f), 2f))
+                {
+                    g.DrawPath(thinPen, box);
+                }
+                break;
+
+            case VectorIconKind.Restore:
+                using (var thinPen = new Pen(fg, 1.4f) { LineJoin = LineJoin.Round })
+                {
+                    g.DrawRectangle(thinPen, cx - 4.5f, cy - 2.5f, 7f, 7f);
+                    g.DrawLines(thinPen, new[]
+                    {
+                        new PointF(cx - 2.5f, cy - 2.5f),
+                        new PointF(cx - 2.5f, cy - 4.5f),
+                        new PointF(cx + 4.5f, cy - 4.5f),
+                        new PointF(cx + 4.5f, cy + 2.5f),
+                        new PointF(cx + 2.5f, cy + 2.5f)
+                    });
+                }
+                break;
+
+            case VectorIconKind.CloseWindow:
+                g.DrawLine(pen, cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f);
+                g.DrawLine(pen, cx + 4.5f, cy - 4.5f, cx - 4.5f, cy + 4.5f);
+                break;
+        }
+    }
+}
+
+internal sealed class VeloDownloadEntry
+{
+    public string FileName { get; set; } = string.Empty;
+    public string ResultFilePath { get; set; } = string.Empty;
+    public long BytesReceived { get; set; }
+    public long TotalBytes { get; set; }
+    public long LastPaintTick { get; set; }
+    public CoreWebView2DownloadState State { get; set; } = CoreWebView2DownloadState.InProgress;
+    public CoreWebView2DownloadOperation? Operation { get; set; }
+}
+
+// Floating rounded Downloads Manager popover with 30 FPS progress throttling
+internal sealed class VeloDownloadsPopover : Control
+{
+    private readonly List<VeloDownloadEntry> _entries = new();
+    private GraphicsPath? _cachedCard;
+    private int _hoveredIndex = -1;
+    private bool _hoverActionBtn;
+    private bool _hoverOpenFolderHeader;
+    private bool _hoverClearHeader;
+
+    public event Action? ActiveDownloadsStateChanged;
+
+    public VeloDownloadsPopover()
+    {
+        Size = new Size(348, 108);
+        Visible = false;
+        Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = Color.FromArgb(13, 15, 21);
+    }
+
+    public bool HasActiveDownloads => _entries.Any(e => e.State == CoreWebView2DownloadState.InProgress);
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        _cachedCard?.Dispose();
+        _cachedCard = null;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _cachedCard?.Dispose();
+        base.Dispose(disposing);
+    }
+
+    public void TrackDownload(CoreWebView2DownloadOperation op, string resultPath)
+    {
+        var entry = new VeloDownloadEntry
+        {
+            FileName = Path.GetFileName(resultPath),
+            ResultFilePath = resultPath,
+            BytesReceived = op.BytesReceived,
+            TotalBytes = (long)(op.TotalBytesToReceive ?? 0),
+            State = op.State,
+            Operation = op
+        };
+
+        _entries.Insert(0, entry);
+        if (_entries.Count > 5)
+        {
+            _entries.RemoveAt(_entries.Count - 1);
+        }
+
+        UpdateDynamicHeight();
+
+        op.BytesReceivedChanged += (_, _) =>
+        {
+            entry.BytesReceived = op.BytesReceived;
+            entry.TotalBytes = (long)(op.TotalBytesToReceive ?? 0);
+            if (Visible)
+            {
+                long now = Environment.TickCount64;
+                if (now - entry.LastPaintTick >= 33)
+                {
+                    entry.LastPaintTick = now;
+                    Invalidate();
+                }
+            }
+        };
+
+        op.StateChanged += (_, _) =>
+        {
+            entry.State = op.State;
+            entry.BytesReceived = op.BytesReceived;
+            ActiveDownloadsStateChanged?.Invoke();
+            if (Visible) Invalidate();
+        };
+
+        ActiveDownloadsStateChanged?.Invoke();
+        Invalidate();
+    }
+
+    private void UpdateDynamicHeight()
+    {
+        int count = Math.Max(1, _entries.Count);
+        Height = _entries.Count == 0 ? 108 : 54 + count * 58 + 8;
+    }
+
+    private Rectangle OpenFolderHeaderBounds => new(Width - 118, 12, 64, 22);
+    private Rectangle ClearHeaderBounds => new(Width - 50, 12, 38, 22);
+    private Rectangle GetRowBounds(int index) => new(12, 50 + index * 58, Width - 24, 50);
+    private Rectangle GetRowActionBounds(int index) => new(Width - 46, 63 + index * 58, 24, 24);
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool openHov = OpenFolderHeaderBounds.Contains(e.Location);
+        bool clearHov = ClearHeaderBounds.Contains(e.Location);
+        int rowHov = -1;
+        bool actHov = false;
+
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (GetRowBounds(i).Contains(e.Location))
+            {
+                rowHov = i;
+                actHov = GetRowActionBounds(i).Contains(e.Location);
+                break;
+            }
+        }
+
+        if (openHov != _hoverOpenFolderHeader || clearHov != _hoverClearHeader ||
+            rowHov != _hoveredIndex || actHov != _hoverActionBtn)
+        {
+            _hoverOpenFolderHeader = openHov;
+            _hoverClearHeader = clearHov;
+            _hoveredIndex = rowHov;
+            _hoverActionBtn = actHov;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hoverOpenFolderHeader = false;
+        _hoverClearHeader = false;
+        _hoveredIndex = -1;
+        _hoverActionBtn = false;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+
+        if (OpenFolderHeaderBounds.Contains(e.Location))
+        {
+            OpenDownloadsFolder();
+            return;
+        }
+
+        if (ClearHeaderBounds.Contains(e.Location))
+        {
+            _entries.RemoveAll(x => x.State != CoreWebView2DownloadState.InProgress);
+            UpdateDynamicHeight();
+            Invalidate();
+            return;
+        }
+
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (!GetRowBounds(i).Contains(e.Location)) continue;
+
+            VeloDownloadEntry entry = _entries[i];
+            if (GetRowActionBounds(i).Contains(e.Location))
+            {
+                if (entry.State == CoreWebView2DownloadState.InProgress)
+                {
+                    try { entry.Operation?.Cancel(); } catch { }
+                    entry.State = CoreWebView2DownloadState.Interrupted;
+                    ActiveDownloadsStateChanged?.Invoke();
+                    Invalidate();
+                }
+                else if (File.Exists(entry.ResultFilePath))
+                {
+                    try
+                    {
+                        Process.Start("explorer.exe", $"/select,\"{entry.ResultFilePath}\"");
+                    }
+                    catch { }
+                }
+                return;
+            }
+
+            if (entry.State == CoreWebView2DownloadState.Completed && File.Exists(entry.ResultFilePath))
+            {
+                try
+                {
+                    string ext = Path.GetExtension(entry.ResultFilePath);
+                    bool isDangerousExe = ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+                                          ext.Equals(".bat", StringComparison.OrdinalIgnoreCase) ||
+                                          ext.Equals(".cmd", StringComparison.OrdinalIgnoreCase) ||
+                                          ext.Equals(".ps1", StringComparison.OrdinalIgnoreCase) ||
+                                          ext.Equals(".vbs", StringComparison.OrdinalIgnoreCase) ||
+                                          ext.Equals(".msi", StringComparison.OrdinalIgnoreCase) ||
+                                          ext.Equals(".scr", StringComparison.OrdinalIgnoreCase) ||
+                                          ext.Equals(".hta", StringComparison.OrdinalIgnoreCase);
+
+                    if (isDangerousExe)
+                    {
+                        Process.Start("explorer.exe", $"/select,\"{entry.ResultFilePath}\"");
+                    }
+                    else
+                    {
+                        Process.Start(new ProcessStartInfo(entry.ResultFilePath) { UseShellExecute = true });
+                    }
+                }
+                catch { }
+            }
+            return;
+        }
+
+        base.OnMouseUp(e);
+    }
+
+    private static void OpenDownloadsFolder()
+    {
+        try
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            if (!Directory.Exists(folder)) Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
+        g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+
+        TextRenderer.DrawText(g, "Downloads", UiPalette.FontTitleBold, new Point(14, 13), Color.FromArgb(240, 245, 255));
+
+        DrawHeaderChip(g, OpenFolderHeaderBounds, "Folder", _hoverOpenFolderHeader, false);
+        DrawHeaderChip(g, ClearHeaderBounds, "Clear", _hoverClearHeader, false);
+
+        g.DrawLine(UiPalette.PenDivider, 14, 42, Width - 14, 42);
+
+        if (_entries.Count == 0)
+        {
+            TextRenderer.DrawText(
+                g,
+                "No downloads in this session",
+                UiPalette.FontSub,
+                new Rectangle(0, 46, Width, Height - 50),
+                Color.FromArgb(130, 142, 166),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
+
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            VeloDownloadEntry item = _entries[i];
+            Rectangle rowRect = GetRowBounds(i);
+            using GraphicsPath rowPath = UiGeometry.CreateRoundedRect(rowRect, 10f);
+
+            g.FillPath(i == _hoveredIndex ? UiPalette.BrushRowHover : UiPalette.BrushRowIdle, rowPath);
+
+            var nameRect = new Rectangle(rowRect.X + 10, rowRect.Y + 5, rowRect.Width - 48, 18);
+            TextRenderer.DrawText(
+                g,
+                item.FileName,
+                UiPalette.FontFile,
+                nameRect,
+                Color.FromArgb(236, 242, 255),
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            var barBgRect = new RectangleF(rowRect.X + 10, rowRect.Y + 26, rowRect.Width - 52, 5f);
+            using (GraphicsPath barBgPath = UiGeometry.CreateRoundedRect(barBgRect, 2.5f))
+            {
+                g.FillPath(UiPalette.BrushBarTrack, barBgPath);
+            }
+
+            float ratio = item.State == CoreWebView2DownloadState.Completed
+                ? 1f
+                : (item.TotalBytes > 0 ? Math.Clamp((float)item.BytesReceived / item.TotalBytes, 0.04f, 1f) : 0.35f);
+
+            SolidBrush barBrush = item.State == CoreWebView2DownloadState.Completed
+                ? UiPalette.BrushBarDone
+                : (item.State == CoreWebView2DownloadState.Interrupted ? UiPalette.BrushBarError : UiPalette.BrushBarActive);
+
+            var fillRect = new RectangleF(barBgRect.X, barBgRect.Y, Math.Max(6f, barBgRect.Width * ratio), barBgRect.Height);
+            using (GraphicsPath fillPath = UiGeometry.CreateRoundedRect(fillRect, 2.5f))
+            {
+                g.FillPath(barBrush, fillPath);
+            }
+
+            string statusText = item.State switch
+            {
+                CoreWebView2DownloadState.Completed => $"Completed · {UiGeometry.FormatBytes(item.BytesReceived)} · Click to open",
+                CoreWebView2DownloadState.Interrupted => "Canceled / Interrupted",
+                _ => item.TotalBytes > 0
+                    ? $"{UiGeometry.FormatBytes(item.BytesReceived)} / {UiGeometry.FormatBytes(item.TotalBytes)} ({(int)(ratio * 100)}%)"
+                    : $"{UiGeometry.FormatBytes(item.BytesReceived)} · Downloading..."
+            };
+
+            var subRect = new Rectangle(rowRect.X + 10, rowRect.Y + 32, rowRect.Width - 48, 16);
+            TextRenderer.DrawText(
+                g,
+                statusText,
+                UiPalette.FontSub,
+                subRect,
+                Color.FromArgb(152, 164, 188),
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+            Rectangle actRect = GetRowActionBounds(i);
+            if (i == _hoveredIndex && _hoverActionBtn)
+            {
+                g.FillEllipse(UiPalette.BrushCloseHover, actRect);
+            }
+
+            float acx = actRect.X + actRect.Width / 2f;
+            float acy = actRect.Y + actRect.Height / 2f;
+            using var actPen = new Pen(Color.FromArgb(190, 202, 226), 1.5f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+
+            if (item.State == CoreWebView2DownloadState.InProgress)
+            {
+                g.DrawLine(actPen, acx - 3.5f, acy - 3.5f, acx + 3.5f, acy + 3.5f);
+                g.DrawLine(actPen, acx + 3.5f, acy - 3.5f, acx - 3.5f, acy + 3.5f);
+            }
+            else
+            {
+                g.DrawRectangle(actPen, acx - 5f, acy - 3f, 10f, 7f);
+                g.DrawLine(actPen, acx - 5f, acy - 4.5f, acx - 1f, acy - 4.5f);
+            }
+        }
+    }
+
+    internal static void DrawHeaderChip(Graphics g, Rectangle bounds, string text, bool hovered, bool activeToggle)
+    {
+        using GraphicsPath path = UiGeometry.CreateRoundedRect(bounds, 7f);
+        SolidBrush bg = hovered ? UiPalette.BrushChipHover : (activeToggle ? UiPalette.BrushChipActive : UiPalette.BrushChipIdle);
+        g.FillPath(bg, path);
+        TextRenderer.DrawText(
+            g,
+            text,
+            UiPalette.FontChip,
+            bounds,
+            activeToggle ? Color.FromArgb(110, 231, 183) : (hovered ? Color.White : Color.FromArgb(180, 192, 216)),
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+}
+
+// Floating rounded Shield Stats & Theme Color Customizer Popover
+internal sealed class VeloShieldPopover : Control
+{
+    private static readonly Color[] PresetColors =
+    {
+        Color.FromArgb(13, 15, 21),   // Obsidian (Default)
+        Color.FromArgb(15, 23, 42),   // Midnight Cobalt
+        Color.FromArgb(24, 18, 43),   // Deep Amethyst
+        Color.FromArgb(12, 32, 28),   // Forest Emerald
+        Color.FromArgb(38, 16, 24),   // Dark Crimson
+    };
+
+    private GraphicsPath? _cachedCard;
+    private int _hoverSwatch = -1;
+    private bool _hoverUpdateBtn;
+
+    public long BlockedCount { get; set; }
+    public int FrozenTabsCount { get; set; }
+    public long ShellRamMb { get; set; }
+    public long BootMs { get; set; }
+    public string UpdateStatusText { get; set; } = "Check Updates";
+    public bool UpdateAvailable { get; set; }
+    public Color ActiveThemeColor { get; set; } = PresetColors[0];
+
+    public event Action<Color>? ThemeColorSelected;
+    public event Action? UpdateActionRequested;
+
+    public VeloShieldPopover()
+    {
+        Size = new Size(264, 238);
+        Visible = false;
+        Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = Color.FromArgb(13, 15, 21);
+    }
+
+    private RectangleF GetSwatchBounds(int index) => new(16f + index * 38f, 166f, 26f, 26f);
+    private Rectangle UpdateBtnBounds => new(14, 202, Width - 28, 26);
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        _cachedCard?.Dispose();
+        _cachedCard = null;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _cachedCard?.Dispose();
+        base.Dispose(disposing);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        int hov = -1;
+        for (int i = 0; i < 6; i++)
+        {
+            if (GetSwatchBounds(i).Contains(e.Location))
+            {
+                hov = i;
+                break;
+            }
+        }
+        bool updHov = UpdateBtnBounds.Contains(e.Location);
+        if (hov != _hoverSwatch || updHov != _hoverUpdateBtn)
+        {
+            _hoverSwatch = hov;
+            _hoverUpdateBtn = updHov;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hoverSwatch = -1;
+        _hoverUpdateBtn = false;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+
+        if (UpdateBtnBounds.Contains(e.Location))
+        {
+            UpdateActionRequested?.Invoke();
+            return;
+        }
+
+        for (int i = 0; i < PresetColors.Length; i++)
+        {
+            if (GetSwatchBounds(i).Contains(e.Location))
+            {
+                ThemeColorSelected?.Invoke(PresetColors[i]);
+                return;
+            }
+        }
+
+        // 6th swatch: Custom Color Picker
+        if (GetSwatchBounds(5).Contains(e.Location))
+        {
+            using var dlg = new ColorDialog
+            {
+                FullOpen = true,
+                Color = ActiveThemeColor
+            };
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+            {
+                ThemeColorSelected?.Invoke(dlg.Color);
+            }
+            return;
+        }
+
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
+        g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+
+        float sx = 22f;
+        float sy = 24f;
+        g.DrawPolygon(UiPalette.PenShieldEmerald, new[]
+        {
+            new PointF(sx, sy - 6f),
+            new PointF(sx + 5.2f, sy - 3.8f),
+            new PointF(sx + 4.2f, sy + 2.4f),
+            new PointF(sx, sy + 6.2f),
+            new PointF(sx - 4.2f, sy + 2.4f),
+            new PointF(sx - 5.2f, sy - 3.8f)
+        });
+
+        TextRenderer.DrawText(g, "Velo Shield · AVX2 Engine", UiPalette.FontTitleBold, new Point(34, 14), Color.FromArgb(240, 245, 255));
+        g.DrawLine(UiPalette.PenDivider, 14, 42, Width - 14, 42);
+
+        DrawStatRow(g, 50, "Ads & Trackers Blocked", $"{BlockedCount}", Color.FromArgb(110, 231, 183));
+        DrawStatRow(g, 74, "Frozen Tabs (30s idle)", $"❄️ {FrozenTabsCount}", Color.FromArgb(56, 189, 248));
+        DrawStatRow(g, 98, "Shell RAM Footprint", $"{ShellRamMb} MB", Color.FromArgb(226, 232, 248));
+        DrawStatRow(g, 122, "Cold Startup Time", $"{BootMs} ms", Color.FromArgb(165, 180, 252));
+
+        g.DrawLine(UiPalette.PenDivider, 14, 150, Width - 14, 150);
+        TextRenderer.DrawText(g, "Theme Color", UiPalette.FontSub, new Point(14, 153), Color.FromArgb(152, 164, 188));
+
+        for (int i = 0; i < PresetColors.Length; i++)
+        {
+            RectangleF sw = GetSwatchBounds(i);
+            using var b = new SolidBrush(UiPalette.Blend(PresetColors[i], Color.White, 0.16f));
+            g.FillEllipse(b, sw);
+
+            bool selected = ActiveThemeColor.ToArgb() == PresetColors[i].ToArgb();
+            if (selected || _hoverSwatch == i)
+            {
+                using var p = new Pen(selected ? Color.FromArgb(110, 231, 183) : Color.White, selected ? 2f : 1.4f);
+                g.DrawEllipse(p, sw);
+            }
+        }
+
+        // 6th swatch: Custom '+' color picker button
+        RectangleF customSw = GetSwatchBounds(5);
+        using (var cb = new SolidBrush(Color.FromArgb(36, 42, 58)))
+        {
+            g.FillEllipse(cb, customSw);
+        }
+        using (var cp = new Pen(_hoverSwatch == 5 ? Color.White : Color.FromArgb(180, 192, 220), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            float ccx = customSw.X + customSw.Width / 2f;
+            float ccy = customSw.Y + customSw.Height / 2f;
+            g.DrawLine(cp, ccx - 4.5f, ccy, ccx + 4.5f, ccy);
+            g.DrawLine(cp, ccx, ccy - 4.5f, ccx, ccy + 4.5f);
+            g.DrawEllipse(cp, customSw);
+        }
+
+        VeloDownloadsPopover.DrawHeaderChip(
+            g,
+            UpdateBtnBounds,
+            UpdateStatusText,
+            _hoverUpdateBtn,
+            UpdateAvailable);
+    }
+
+    private void DrawStatRow(Graphics g, int y, string label, string value, Color valueColor)
+    {
+        TextRenderer.DrawText(g, label, UiPalette.FontRowRegular, new Point(14, y), Color.FromArgb(164, 176, 200));
+        Size valSize = TextRenderer.MeasureText(g, value, UiPalette.FontRowBold);
+        TextRenderer.DrawText(g, value, UiPalette.FontRowBold, new Point(Width - valSize.Width - 14, y), valueColor);
+    }
+}
+
+// Rounded pill tab control with cached GraphicsPath and static brushes/pens
+internal sealed class RoundedTabPill : Control
+{
+    private bool _hovered;
+    private bool _closeHovered;
+    private GraphicsPath? _cachedPill;
+
+    public bool IsActiveTab { get; set; }
+    public bool IsFrozenTab { get; set; }
+    public event EventHandler? TabSelected;
+    public event EventHandler? TabClosed;
+
+    public RoundedTabPill()
+    {
+        Size = new Size(192, 32);
+        Margin = new Padding(0, 0, 6, 0);
+        Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+    }
+
+    private RectangleF CloseButtonBounds => new(Width - 25f, (Height - 18f) / 2f, 18f, 18f);
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        _cachedPill?.Dispose();
+        _cachedPill = null;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _cachedPill?.Dispose();
+        base.Dispose(disposing);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hovered = true;
+        Invalidate();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool overClose = CloseButtonBounds.Contains(e.Location);
+        if (overClose != _closeHovered)
+        {
+            _closeHovered = overClose;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hovered = false;
+        _closeHovered = false;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Middle ||
+            (e.Button == MouseButtons.Left && CloseButtonBounds.Contains(e.Location)))
+        {
+            TabClosed?.Invoke(this, EventArgs.Empty);
+        }
+        else if (e.Button == MouseButtons.Left)
+        {
+            TabSelected?.Invoke(this, EventArgs.Empty);
+        }
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        _cachedPill ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 1f, Width - 1f, Height - 2f), 10f);
+
+        SolidBrush bgBrush = IsActiveTab
+            ? UiPalette.BrushTabActive
+            : (_hovered ? UiPalette.BrushTabHover : UiPalette.BrushTabIdle);
+        g.FillPath(bgBrush, _cachedPill);
+
+        Pen borderPen = IsActiveTab
+            ? UiPalette.PenTabBorderActive
+            : (_hovered ? UiPalette.PenTabBorderHover : UiPalette.PenTabBorderIdle);
+        g.DrawPath(borderPen, _cachedPill);
+
+        float textLeft = 11f;
+        if (IsFrozenTab)
+        {
+            g.FillEllipse(UiPalette.BrushFreezeDot, 10f, (Height - 7f) / 2f, 7f, 7f);
+            textLeft = 22f;
+        }
+        else if (IsActiveTab)
+        {
+            g.FillEllipse(UiPalette.BrushActiveDot, 10f, (Height - 6f) / 2f, 6f, 6f);
+            textLeft = 21f;
+        }
+
+        Color textColor = IsActiveTab
+            ? Color.FromArgb(241, 245, 255)
+            : Color.FromArgb(160, 170, 190);
+
+        var textRect = new Rectangle((int)textLeft, 0, Width - (int)textLeft - 28, Height);
+        TextRenderer.DrawText(
+            g,
+            Text,
+            Font,
+            textRect,
+            textColor,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+        RectangleF closeRect = CloseButtonBounds;
+        if (_closeHovered)
+        {
+            g.FillEllipse(UiPalette.BrushCloseHover, closeRect);
+        }
+
+        float cx = closeRect.X + closeRect.Width / 2f;
+        float cy = closeRect.Y + closeRect.Height / 2f;
+        using var xPen = new Pen(_closeHovered ? Color.White : Color.FromArgb(148, 158, 180), 1.55f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round
+        };
+        g.DrawLine(xPen, cx - 3.2f, cy - 3.2f, cx + 3.2f, cy + 3.2f);
+        g.DrawLine(xPen, cx + 3.2f, cy - 3.2f, cx - 3.2f, cy + 3.2f);
+    }
+}
+
+// Rounded Pill Address Bar with cached paths and static palette resources
+internal sealed class RoundedAddressPill : Control
+{
+    private readonly TextBox _input;
+    private bool _focused;
+    private bool _selectAllOnMouseUp;
+    private bool _goHovered;
+    private bool _isSecureHttps = true;
+    private GraphicsPath? _cachedPill;
+    private GraphicsPath? _cachedGoPath;
+    private GraphicsPath? _cachedLockBody;
+
+    public event Action<string>? NavigateRequested;
+
+    public RoundedAddressPill()
+    {
+        Height = 34;
+        Width = 640;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Cursor = Cursors.IBeam;
+
+        _input = new TextBox
+        {
+            BorderStyle = BorderStyle.None,
+            BackColor = Color.FromArgb(24, 28, 38),
+            ForeColor = Color.FromArgb(238, 242, 255),
+            Font = new Font("Segoe UI", 10f, FontStyle.Regular),
+            PlaceholderText = "Search Google (AI Overview) or type a URL..."
+        };
+
+        _input.GotFocus += (_, _) =>
+        {
+            _focused = true;
+            _selectAllOnMouseUp = Control.MouseButtons == MouseButtons.Left;
+            _input.SelectAll();
+            Invalidate();
+        };
+        _input.MouseUp += (_, e) =>
+        {
+            if (_selectAllOnMouseUp && e.Button == MouseButtons.Left)
+            {
+                _selectAllOnMouseUp = false;
+                if (_input.SelectionLength == 0)
+                {
+                    _input.SelectAll();
+                }
+            }
+        };
+        _input.LostFocus += (_, _) =>
+        {
+            _focused = false;
+            _selectAllOnMouseUp = false;
+            Invalidate();
+        };
+        _input.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                NavigateRequested?.Invoke(_input.Text);
+            }
+        };
+
+        Controls.Add(_input);
+        LayoutInputBox();
+    }
+
+    public string UrlText
+    {
+        get => _input.Text;
+        set
+        {
+            _input.Text = value;
+            _isSecureHttps = value.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            Invalidate();
+        }
+    }
+
+    public void SyncThemeColors()
+    {
+        _input.BackColor = UiPalette.BrushAddressBg.Color;
+        Invalidate();
+    }
+
+    public bool InputFocused => _input.Focused;
+
+    public void FocusAndSelectAll()
+    {
+        _input.Focus();
+        _input.SelectAll();
+    }
+
+    private RectangleF GoButtonBounds => new(Width - 32f, 4f, 26f, Height - 8f);
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        _cachedPill?.Dispose();
+        _cachedPill = null;
+        _cachedGoPath?.Dispose();
+        _cachedGoPath = null;
+        LayoutInputBox();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _cachedPill?.Dispose();
+            _cachedGoPath?.Dispose();
+            _cachedLockBody?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private void LayoutInputBox()
+    {
+        if (_input == null) return;
+        int y = (Height - _input.PreferredHeight) / 2;
+        _input.Location = new Point(36, Math.Max(6, y));
+        _input.Width = Math.Max(80, Width - 74);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool overGo = GoButtonBounds.Contains(e.Location);
+        Cursor = overGo ? Cursors.Hand : Cursors.IBeam;
+        if (overGo != _goHovered)
+        {
+            _goHovered = overGo;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        if (_goHovered)
+        {
+            _goHovered = false;
+            Invalidate();
+        }
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            if (GoButtonBounds.Contains(e.Location))
+            {
+                NavigateRequested?.Invoke(_input.Text);
+            }
+            else
+            {
+                FocusAndSelectAll();
+            }
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        _cachedPill ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 15f);
+        g.FillPath(UiPalette.BrushAddressBg, _cachedPill);
+        g.DrawPath(_focused ? UiPalette.PenAddressFocus : UiPalette.PenAddressIdle, _cachedPill);
+
+        float lcx = 19f;
+        float lcy = Height / 2f;
+        if (_isSecureHttps && !_focused)
+        {
+            g.DrawArc(UiPalette.PenLockEmerald, lcx - 3.5f, lcy - 6f, 7f, 6.5f, 180f, 180f);
+            _cachedLockBody ??= UiGeometry.CreateRoundedRect(new RectangleF(lcx - 5f, lcy - 1.2f, 10f, 7.5f), 2f);
+            g.DrawPath(UiPalette.PenLockEmerald, _cachedLockBody);
+        }
+        else
+        {
+            g.DrawEllipse(UiPalette.PenSearchIcon, lcx - 5f, lcy - 5f, 8.5f, 8.5f);
+            g.DrawLine(UiPalette.PenSearchIcon, lcx + 2.2f, lcy + 2.2f, lcx + 5.2f, lcy + 5.2f);
+        }
+
+        RectangleF goRect = GoButtonBounds;
+        _cachedGoPath ??= UiGeometry.CreateRoundedRect(goRect, 11f);
+        g.FillPath(_goHovered ? UiPalette.BrushGoHover : UiPalette.BrushGoIdle, _cachedGoPath);
+
+        float gcx = goRect.X + goRect.Width / 2f;
+        float gcy = goRect.Y + goRect.Height / 2f;
+        using var arrowPen = new Pen(_goHovered ? Color.White : Color.FromArgb(180, 192, 220), 1.6f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+        g.DrawLine(arrowPen, gcx - 3.5f, gcy, gcx + 3.5f, gcy);
+        g.DrawLines(arrowPen, new[]
+        {
+            new PointF(gcx + 0.5f, gcy - 3.2f),
+            new PointF(gcx + 3.8f, gcy),
+            new PointF(gcx + 0.5f, gcy + 3.2f)
+        });
+    }
+}
+
+// Lightweight dark rounded popup window for payment gateways (PayPal, MercadoPago, 3DS) & OAuth logins
+internal sealed class VeloPopupWindow : Form
+{
+    public WebView2 WebView { get; }
+
+    public VeloPopupWindow(int width, int height, Icon? appIcon)
+    {
+        Text = "Velo";
+        Icon = appIcon;
+        BackColor = Color.FromArgb(13, 15, 21);
+        ForeColor = Color.FromArgb(236, 240, 248);
+        StartPosition = FormStartPosition.CenterParent;
+        Width = Math.Clamp(width > 0 ? width : 520, 360, 1100);
+        Height = Math.Clamp(height > 0 ? height : 680, 400, 900);
+
+        WebView = new WebView2
+        {
+            Dock = DockStyle.Fill,
+            DefaultBackgroundColor = Color.White
+        };
+        Controls.Add(WebView);
+
+        Load += (_, _) => NativeWin32.ApplyModernDarkFrame(Handle, rounded: true);
+    }
+
+    public void AttachCoreEvents(CoreWebView2 core)
+    {
+        core.DocumentTitleChanged += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(core.DocumentTitle))
+                Text = $"{core.DocumentTitle} — Velo";
+        };
+        core.WindowCloseRequested += (_, _) =>
+        {
+            if (!IsDisposed) Close();
+        };
+    }
+}
+
+internal sealed class VeloTab
+{
+    public Guid Id { get; } = Guid.NewGuid();
+    public string Title { get; set; } = "New Tab";
+    public string CurrentUrl { get; set; } = "https://www.google.com/";
+    public string FirstPartyHost { get; set; } = "www.google.com";
+    public WebView2 View { get; }
+    public RoundedTabPill TabPill { get; }
+    public System.Windows.Forms.Timer FreezeTimer { get; }
+    public bool IsFrozen { get; set; }
+
+    public VeloTab(WebView2 view, RoundedTabPill tabPill)
+    {
+        View = view;
+        TabPill = tabPill;
+        // 30-second non-destructive Tab Freezer timer (never kills or discards the tab)
+        FreezeTimer = new System.Windows.Forms.Timer { Interval = 30_000 };
+    }
+}
+
+internal sealed class VeloWindow : Form
+{
+    // Synchronized with velo/common/velo_features.cc (Tomex Anti-Preload + Iframe Process Consolidation + V8 Size Opt)
+    private static readonly string VeloChromiumArgs = string.Join(" ", new[]
+    {
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--no-pings",
+        "--no-service-autorun",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-domain-reliability",
+        "--disable-breakpad",
+        "--disable-crash-reporter",
+        "--disable-client-side-phishing-detection",
+        "--disable-default-apps",
+        "--disable-sync",
+        "--metrics-recording-only",
+        "--no-report-upload",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--dns-prefetch-disable",
+        "--process-per-site",
+        "--disable-site-isolation-trials",
+        "--renderer-process-limit=4",
+        "--num-raster-threads=2",
+        "--disk-cache-size=33554432",
+        "--media-cache-size=16777216",
+        "--enable-quic",
+        "--enable-tcp-fast-open",
+        "--enable-async-dns",
+        "--enable-gpu-rasterization",
+        "--enable-zero-copy",
+        "--enable-oop-rasterization",
+        "--enable-gpu-memory-buffer-video-frames",
+        "--enable-native-gpu-memory-buffers",
+        "--enable-checker-imaging",
+        "--ignore-gpu-blocklist",
+        "--enable-accelerated-video-decode",
+        "--enable-accelerated-mjpeg-decode",
+        "--enable-direct-composition-video-overlays",
+        "--enable-hardware-overlays=single-fullscreen,single-on-top,underlay",
+        "--js-flags=\"--maglev --sparkplug --turbofan --turbo-fast-api-calls --optimize-for-size --concurrent-recompilation --concurrent-marking --parallel-scavenge --lazy-feedback-allocation --wasm-tier-up --max-semi-space-size=8\"",
+        "--enable-features=V8VmFuture,ThreadedPreloadScanner,PrecompileInlineScripts,OptimizeDataUrls,CanvasOopRasterization,RawDraw,UseSkiaRenderer,UiGpuRasterization,CompositeBGColorAnimation,MainThreadCompositingPriority,BlinkHeapCompaction,PartitionAllocMemoryReclaimer,CompressParkableStrings,BackForwardCache,HttpCacheNoVarySearch,AvoidUnnecessaryBeforeUnloadCheckSync,AlignWakeUps,QuickIntensiveWakeUpThrottlingAfterLoading,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
+        "--disable-features=Prerender2,NoStatePrefetch,NetworkPrediction,SpeculativeServiceWorkerWarmUp,OmniboxTriggerForPrerender2,IsolateOrigins,site-per-process,AutofillServerCommunication,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,Translate,MediaRouter,CalculateNativeWinOcclusion,SafeBrowsing,ChromeLabs,SidePanelPinning,LensOverlay,SpareRendererForSitePerProcess,HeavyAdIntervention,PrivacySandboxSettings4,TopicsAPI,Fledge,AttributionReportingCrossAppWeb"
+    });
+
+    private static readonly HashSet<string> GoogleTrackingParams = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "rlz", "aqs", "gs_lcrp", "sourceid", "sclient", "client", "ei", "ved", "oq", "gs_lp", "uact"
+    };
+
+    private readonly Panel _headerBar;
+    private readonly FlowLayoutPanel _tabStrip;
+    private readonly VectorIconButton _newTabBtn;
+    private readonly VectorIconButton _minBtn;
+    private readonly VectorIconButton _maxBtn;
+    private readonly VectorIconButton _closeBtn;
+
+    private readonly Panel _toolbarPanel;
+    private readonly VectorIconButton _backBtn;
+    private readonly VectorIconButton _forwardBtn;
+    private readonly VectorIconButton _reloadBtn;
+    private readonly RoundedAddressPill _addressPill;
+    private readonly VectorIconButton _downloadsBtn;
+    private readonly VectorIconButton _shieldBtn;
+    private readonly VeloDownloadsPopover _downloadsPopover;
+    private readonly VeloShieldPopover _shieldPopover;
+    private readonly Panel _contentContainer;
+
+    private readonly List<VeloTab> _tabs = new();
+    private VeloTab? _activeTab;
+    private CoreWebView2Environment? _webViewEnv;
+    private CoreWebView2WebResourceResponse? _cachedBlockedResponse;
+    private readonly Task<CoreWebView2Environment> _envBootTask;
+
+    private long _blockedRequestsCount;
+    private long _bootTimeMs;
+    private readonly Stopwatch _startupWatch;
+    private readonly string _initialUrl;
+    private readonly System.Windows.Forms.Timer _ramTrimTimer;
+    private string _engineScriptlet = string.Empty;
+    private string? _cleanChromeUserAgent;
+
+    private bool _isCustomMaximized;
+    private bool _isFullScreen;
+    private bool _wasMaximizedBeforeFullScreen;
+    private Rectangle _restoreBounds = new(120, 70, 1420, 880);
+
+    public VeloWindow(Stopwatch startupWatch, string? initialUrl = null)
+    {
+        _startupWatch = startupWatch;
+        _initialUrl = string.IsNullOrWhiteSpace(initialUrl) ? "https://www.google.com/" : initialUrl;
+
+        try
+        {
+            using Process currentProc = Process.GetCurrentProcess();
+            currentProc.PriorityClass = ProcessPriorityClass.AboveNormal;
+        }
+        catch { }
+
+        _envBootTask = CreateVeloEnvironmentAsync();
+        InitializeAdblockScriptletPayload();
+
+        Text = "Velo";
+        try
+        {
+            if (Application.ExecutablePath is string exePath && File.Exists(exePath))
+                Icon = Icon.ExtractAssociatedIcon(exePath);
+        }
+        catch { }
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.CenterScreen;
+        Bounds = _restoreBounds;
+        BackColor = Color.FromArgb(13, 15, 21);
+        ForeColor = Color.FromArgb(236, 240, 248);
+        Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+        KeyPreview = true;
+        DoubleBuffered = true;
+
+        // 1. Unified Top Header Bar
+        _headerBar = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 42,
+            BackColor = Color.FromArgb(11, 13, 18),
+            Padding = new Padding(10, 6, 138, 4)
+        };
+        _headerBar.MouseDown += Header_MouseDown;
+
+        _tabStrip = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            BackColor = Color.Transparent
+        };
+        _tabStrip.MouseDown += Header_MouseDown;
+
+        _newTabBtn = new VectorIconButton(VectorIconKind.Plus, 32, 32)
+        {
+            CornerRadius = 10f,
+            NormalBg = Color.FromArgb(20, 24, 33),
+            HoverBg = Color.FromArgb(36, 43, 58),
+            Margin = new Padding(2, 0, 0, 0)
+        };
+        _newTabBtn.Click += async (_, _) => await CreateNewTabAsync("https://www.google.com/");
+
+        _minBtn = new VectorIconButton(VectorIconKind.Minimize, 38, 30) { CornerRadius = 8f };
+        _minBtn.Click += (_, _) => WindowState = FormWindowState.Minimized;
+
+        _maxBtn = new VectorIconButton(VectorIconKind.Maximize, 38, 30) { CornerRadius = 8f };
+        _maxBtn.Click += (_, _) => ToggleCustomMaximize();
+
+        _closeBtn = new VectorIconButton(VectorIconKind.CloseWindow, 38, 30)
+        {
+            CornerRadius = 8f,
+            HoverBg = Color.FromArgb(220, 38, 38),
+            PressBg = Color.FromArgb(185, 28, 28)
+        };
+        _closeBtn.Click += (_, _) => Close();
+
+        _headerBar.Controls.Add(_tabStrip);
+        _headerBar.Controls.Add(_minBtn);
+        _headerBar.Controls.Add(_maxBtn);
+        _headerBar.Controls.Add(_closeBtn);
+        _headerBar.Resize += (_, _) => LayoutWindowControlButtons();
+
+        // 2. Unified Rounded Navigation Toolbar
+        _toolbarPanel = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 46,
+            BackColor = Color.FromArgb(13, 15, 21),
+            Padding = new Padding(10, 6, 10, 6)
+        };
+        _toolbarPanel.MouseDown += Header_MouseDown;
+
+        _backBtn = new VectorIconButton(VectorIconKind.Back, 34, 34)
+        {
+            CornerRadius = 11f,
+            NormalBg = Color.FromArgb(20, 24, 33),
+            Enabled = false
+        };
+        _backBtn.Click += (_, _) =>
+        {
+            if (_activeTab?.View.CoreWebView2?.CanGoBack == true)
+                _activeTab.View.CoreWebView2.GoBack();
+        };
+
+        _forwardBtn = new VectorIconButton(VectorIconKind.Forward, 34, 34)
+        {
+            CornerRadius = 11f,
+            NormalBg = Color.FromArgb(20, 24, 33),
+            Enabled = false
+        };
+        _forwardBtn.Click += (_, _) =>
+        {
+            if (_activeTab?.View.CoreWebView2?.CanGoForward == true)
+                _activeTab.View.CoreWebView2.GoForward();
+        };
+
+        _reloadBtn = new VectorIconButton(VectorIconKind.Reload, 34, 34)
+        {
+            CornerRadius = 11f,
+            NormalBg = Color.FromArgb(20, 24, 33)
+        };
+        _reloadBtn.Click += (_, _) => _activeTab?.View.CoreWebView2?.Reload();
+
+        _addressPill = new RoundedAddressPill();
+        _addressPill.NavigateRequested += urlText =>
+        {
+            HideAllPopovers();
+            if (_activeTab?.View.CoreWebView2 != null)
+            {
+                string targetUrl = ResolveOmniboxInput(urlText);
+                _activeTab.View.CoreWebView2.Navigate(targetUrl);
+                _activeTab.View.Focus();
+            }
+        };
+
+        _downloadsBtn = new VectorIconButton(VectorIconKind.Downloads, 34, 34)
+        {
+            CornerRadius = 11f,
+            NormalBg = Color.FromArgb(20, 24, 33),
+            HoverBg = Color.FromArgb(32, 39, 54),
+            PressBg = Color.FromArgb(40, 50, 70)
+        };
+        _downloadsBtn.Click += (_, _) => ToggleDownloadsPopover();
+
+        _shieldBtn = new VectorIconButton(VectorIconKind.Shield, 34, 34)
+        {
+            CornerRadius = 11f,
+            NormalBg = Color.FromArgb(20, 24, 33),
+            HoverBg = Color.FromArgb(32, 39, 54),
+            PressBg = Color.FromArgb(40, 50, 70)
+        };
+        _shieldBtn.Click += (_, _) => ToggleShieldPopover();
+
+        _toolbarPanel.Controls.Add(_backBtn);
+        _toolbarPanel.Controls.Add(_forwardBtn);
+        _toolbarPanel.Controls.Add(_reloadBtn);
+        _toolbarPanel.Controls.Add(_addressPill);
+        _toolbarPanel.Controls.Add(_downloadsBtn);
+        _toolbarPanel.Controls.Add(_shieldBtn);
+        _toolbarPanel.Resize += (_, _) => LayoutToolbarControls();
+
+        // 3. Content Area & Floating Popovers
+        _contentContainer = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(13, 15, 21)
+        };
+
+        _downloadsPopover = new VeloDownloadsPopover();
+        _downloadsPopover.ActiveDownloadsStateChanged += () =>
+        {
+            _downloadsBtn.HasActiveBadge = _downloadsPopover.HasActiveDownloads;
+            _downloadsBtn.Invalidate();
+        };
+
+        _shieldPopover = new VeloShieldPopover();
+        _shieldPopover.ThemeColorSelected += color => ApplyAndSaveThemeColor(color);
+        _shieldPopover.UpdateActionRequested += async () => await HandleUpdateActionAsync();
+
+        Controls.Add(_downloadsPopover);
+        Controls.Add(_shieldPopover);
+        Controls.Add(_contentContainer);
+        Controls.Add(_toolbarPanel);
+        Controls.Add(_headerBar);
+
+        Load += (_, _) =>
+        {
+            NativeWin32.ApplyModernDarkFrame(Handle, rounded: true);
+            LoadSavedThemeColor();
+            ToggleCustomMaximize();
+            LayoutWindowControlButtons();
+            LayoutToolbarControls();
+        };
+
+        Shown += async (_, _) => await CompleteStartupAsync();
+
+        _ramTrimTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
+        _ramTrimTimer.Tick += (_, _) => NativeWin32.TrimEntireBrowserTreeWorkingSet();
+        _ramTrimTimer.Start();
+    }
+
+    private static string ThemeFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "VeloBrowser", "theme.txt");
+
+    private void LoadSavedThemeColor()
+    {
+        try
+        {
+            if (File.Exists(ThemeFilePath))
+            {
+                int argb = int.Parse(File.ReadAllText(ThemeFilePath).Trim());
+                ApplyAndSaveThemeColor(Color.FromArgb(argb), saveToDisk: false);
+            }
+        }
+        catch { }
+    }
+
+    private void ApplyAndSaveThemeColor(Color baseColor, bool saveToDisk = true)
+    {
+        UiPalette.ApplyTheme(baseColor);
+
+        Color header = UiPalette.Blend(baseColor, Color.Black, 0.25f);
+        Color toolbar = baseColor;
+        Color btnBg = UiPalette.Blend(baseColor, Color.White, 0.06f);
+        Color btnHover = UiPalette.Blend(baseColor, Color.White, 0.14f);
+
+        BackColor = toolbar;
+        _headerBar.BackColor = header;
+        _toolbarPanel.BackColor = toolbar;
+        _contentContainer.BackColor = toolbar;
+
+        foreach (VectorIconButton btn in new[] { _newTabBtn, _backBtn, _forwardBtn, _reloadBtn, _downloadsBtn, _shieldBtn })
+        {
+            btn.NormalBg = btnBg;
+            btn.HoverBg = btnHover;
+            btn.Invalidate();
+        }
+
+        _addressPill.SyncThemeColors();
+        foreach (VeloTab t in _tabs)
+        {
+            t.TabPill.Invalidate();
+        }
+
+        _shieldPopover.ActiveThemeColor = baseColor;
+        _shieldPopover.Invalidate();
+        _downloadsPopover.Invalidate();
+
+        if (saveToDisk)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(ThemeFilePath);
+                if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(ThemeFilePath, baseColor.ToArgb().ToString());
+            }
+            catch { }
+        }
+    }
+
+    private void ToggleDownloadsPopover()
+    {
+        if (_downloadsPopover.Visible)
+        {
+            HideAllPopovers();
+        }
+        else
+        {
+            HideAllPopovers();
+            _downloadsPopover.Location = new Point(Width - _downloadsPopover.Width - 52, _headerBar.Height + _toolbarPanel.Height + 4);
+            _downloadsBtn.IsActiveToggle = true;
+            _downloadsBtn.Invalidate();
+            _downloadsPopover.Visible = true;
+            _downloadsPopover.BringToFront();
+        }
+    }
+
+    private void ToggleShieldPopover()
+    {
+        if (_shieldPopover.Visible)
+        {
+            HideAllPopovers();
+        }
+        else
+        {
+            HideAllPopovers();
+            RefreshShieldPopoverStats();
+            _shieldPopover.Location = new Point(Width - _shieldPopover.Width - 14, _headerBar.Height + _toolbarPanel.Height + 4);
+            _shieldBtn.IsActiveToggle = true;
+            _shieldBtn.Invalidate();
+            _shieldPopover.Visible = true;
+            _shieldPopover.BringToFront();
+        }
+    }
+
+    private void HideAllPopovers()
+    {
+        if (_shieldPopover != null && _shieldPopover.Visible)
+        {
+            _shieldPopover.Visible = false;
+            _shieldBtn.IsActiveToggle = false;
+            _shieldBtn.Invalidate();
+        }
+        if (_downloadsPopover != null && _downloadsPopover.Visible)
+        {
+            _downloadsPopover.Visible = false;
+            _downloadsBtn.IsActiveToggle = false;
+            _downloadsBtn.Invalidate();
+        }
+    }
+
+    private void RefreshShieldPopoverStats()
+    {
+        _shieldPopover.BlockedCount = _blockedRequestsCount;
+        _shieldPopover.FrozenTabsCount = _tabs.Count(t => t.IsFrozen);
+        _shieldPopover.ShellRamMb = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024);
+        _shieldPopover.BootMs = _bootTimeMs;
+        if (_shieldPopover.Visible)
+        {
+            _shieldPopover.Invalidate();
+        }
+    }
+
+    private static Task<CoreWebView2Environment> CreateVeloEnvironmentAsync()
+    {
+        string userDataFolder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "VeloBrowser", "UserData");
+        var options = new CoreWebView2EnvironmentOptions(additionalBrowserArguments: VeloChromiumArgs);
+        return CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+    }
+
+    private void InitializeAdblockScriptletPayload()
+    {
+        try
+        {
+            _engineScriptlet = RustAdblockFfi.GetEngineScriptlet();
+        }
+        catch
+        {
+            _engineScriptlet = string.Empty;
+        }
+    }
+
+    private void LayoutWindowControlButtons()
+    {
+        int right = _headerBar.Width - 8;
+        _closeBtn.Location = new Point(right - 38, 6);
+        _maxBtn.Location = new Point(right - 78, 6);
+        _minBtn.Location = new Point(right - 118, 6);
+    }
+
+    private void LayoutToolbarControls()
+    {
+        int cy = (_toolbarPanel.Height - 34) / 2;
+        _backBtn.Location = new Point(10, cy);
+        _forwardBtn.Location = new Point(48, cy);
+        _reloadBtn.Location = new Point(86, cy);
+
+        _shieldBtn.Location = new Point(_toolbarPanel.Width - _shieldBtn.Width - 14, cy);
+        _downloadsBtn.Location = new Point(_shieldBtn.Left - _downloadsBtn.Width - 6, cy);
+
+        int leftLimit = 132;
+        int rightLimit = _downloadsBtn.Left - 16;
+        int available = Math.Max(260, rightLimit - leftLimit);
+        int pillWidth = Math.Min(780, available);
+        int pillX = leftLimit + Math.Max(0, (available - pillWidth) / 4);
+        _addressPill.Bounds = new Rectangle(pillX, cy, pillWidth, 34);
+
+        if (_shieldPopover != null && _shieldPopover.Visible)
+        {
+            _shieldPopover.Location = new Point(Width - _shieldPopover.Width - 14, _headerBar.Height + _toolbarPanel.Height + 4);
+        }
+        if (_downloadsPopover != null && _downloadsPopover.Visible)
+        {
+            _downloadsPopover.Location = new Point(Width - _downloadsPopover.Width - 52, _headerBar.Height + _toolbarPanel.Height + 4);
+        }
+    }
+
+    private void Header_MouseDown(object? sender, MouseEventArgs e)
+    {
+        HideAllPopovers();
+        if (_isFullScreen) return;
+
+        if (e.Button == MouseButtons.Left && e.Clicks == 2)
+        {
+            ToggleCustomMaximize();
+            return;
+        }
+
+        if (e.Button == MouseButtons.Left)
+        {
+            if (_isCustomMaximized)
+            {
+                ToggleCustomMaximize();
+                Cursor.Position = new Point(Bounds.Left + Bounds.Width / 2, Bounds.Top + 18);
+            }
+            NativeWin32.ReleaseCapture();
+            NativeWin32.SendMessage(Handle, NativeWin32.WM_NCLBUTTONDOWN, NativeWin32.HT_CAPTION, 0);
+        }
+    }
+
+    private void ToggleCustomMaximize()
+    {
+        if (_isFullScreen)
+        {
+            SetFullScreenMode(false);
+            return;
+        }
+
+        Screen screen = Screen.FromHandle(Handle);
+        if (!_isCustomMaximized)
+        {
+            _restoreBounds = Bounds;
+            _isCustomMaximized = true;
+            _maxBtn.IconKind = VectorIconKind.Restore;
+            NativeWin32.ApplyModernDarkFrame(Handle, rounded: false);
+            Bounds = screen.WorkingArea;
+        }
+        else
+        {
+            _isCustomMaximized = false;
+            _maxBtn.IconKind = VectorIconKind.Maximize;
+            NativeWin32.ApplyModernDarkFrame(Handle, rounded: true);
+            Bounds = _restoreBounds;
+        }
+        _maxBtn.Invalidate();
+        LayoutWindowControlButtons();
+        LayoutToolbarControls();
+    }
+
+    // =========================================================================
+    // TRUE 100% MONITOR FULLSCREEN (COVERS TASKBAR, TABS & ADDRESS BAR)
+    // =========================================================================
+    private void SetFullScreenMode(bool fullScreen)
+    {
+        if (_isFullScreen == fullScreen) return;
+        _isFullScreen = fullScreen;
+        HideAllPopovers();
+
+        Screen screen = Screen.FromHandle(Handle);
+
+        if (fullScreen)
+        {
+            _wasMaximizedBeforeFullScreen = _isCustomMaximized;
+            if (!_isCustomMaximized)
+            {
+                _restoreBounds = Bounds;
+            }
+
+            _headerBar.Visible = false;
+            _toolbarPanel.Visible = false;
+            NativeWin32.ApplyModernDarkFrame(Handle, rounded: false);
+
+            TopMost = true;
+            Bounds = screen.Bounds;
+            _contentContainer.BringToFront();
+            _activeTab?.View.Focus();
+        }
+        else
+        {
+            TopMost = false;
+            _headerBar.Visible = true;
+            _toolbarPanel.Visible = true;
+
+            if (_wasMaximizedBeforeFullScreen)
+            {
+                _isCustomMaximized = true;
+                _maxBtn.IconKind = VectorIconKind.Restore;
+                NativeWin32.ApplyModernDarkFrame(Handle, rounded: false);
+                Bounds = screen.WorkingArea;
+            }
+            else
+            {
+                _isCustomMaximized = false;
+                _maxBtn.IconKind = VectorIconKind.Maximize;
+                NativeWin32.ApplyModernDarkFrame(Handle, rounded: true);
+                Bounds = _restoreBounds;
+            }
+
+            LayoutWindowControlButtons();
+            LayoutToolbarControls();
+        }
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.F11)
+        {
+            SetFullScreenMode(!_isFullScreen);
+            return true;
+        }
+        if (keyData == Keys.Escape)
+        {
+            if (_shieldPopover.Visible || _downloadsPopover.Visible)
+            {
+                HideAllPopovers();
+                return true;
+            }
+            if (_isFullScreen)
+            {
+                SetFullScreenMode(false);
+                return true;
+            }
+        }
+        if (keyData == (Keys.Control | Keys.J))
+        {
+            ToggleDownloadsPopover();
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.T))
+        {
+            _ = CreateNewTabAsync("https://www.google.com/");
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.W) && _activeTab != null)
+        {
+            CloseTab(_activeTab);
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.L) || keyData == (Keys.Alt | Keys.D))
+        {
+            _addressPill.FocusAndSelectAll();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private async Task CompleteStartupAsync()
+    {
+        try
+        {
+            _webViewEnv = await _envBootTask;
+            _cachedBlockedResponse = _webViewEnv.CreateWebResourceResponse(Stream.Null, 403, "BlockedByVeloShield", "");
+
+            await CreateNewTabAsync(_initialUrl);
+
+            _startupWatch.Stop();
+            _bootTimeMs = _startupWatch.ElapsedMilliseconds;
+
+            NativeWin32.TrimEntireBrowserTreeWorkingSet(compactGc: true);
+            RefreshShieldPopoverStats();
+
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "velo_boot.log"),
+                $"OK: Booted in {_bootTimeMs}ms | Title={Text}");
+
+            _ = CheckForUpdatesQuietlyAsync();
+        }
+        catch (Exception ex)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "velo_boot.log"),
+                $"ERROR: {ex}");
+        }
+    }
+
+    private async Task CreateNewTabAsync(string initialUrl)
+    {
+        if (_webViewEnv == null) return;
+        HideAllPopovers();
+
+        var webView = new WebView2
+        {
+            Dock = DockStyle.Fill,
+            DefaultBackgroundColor = Color.White,
+            Visible = false
+        };
+        _contentContainer.Controls.Add(webView);
+
+        var tabPill = new RoundedTabPill { Text = "New Tab" };
+        var tab = new VeloTab(webView, tabPill);
+
+        // 30-second Non-Destructive Tab Freezer (NO 5-minute tab kill)
+        tab.FreezeTimer.Tick += async (_, _) => await FreezeTabAfter30SecondsAsync(tab);
+
+        tabPill.TabSelected += (_, _) => ActivateTab(tab);
+        tabPill.TabClosed += (_, _) => CloseTab(tab);
+
+        _tabs.Add(tab);
+        RebuildTabStripUI();
+        ActivateTab(tab);
+
+        await webView.EnsureCoreWebView2Async(_webViewEnv);
+
+        webView.CoreWebView2!.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+        ConfigureCoreWebView2ForVelo(tab);
+        webView.CoreWebView2.Navigate(ResolveOmniboxInput(initialUrl));
+    }
+
+    private void ConfigureCoreWebView2ForVelo(VeloTab tab)
+    {
+        CoreWebView2 core = tab.View.CoreWebView2;
+
+        if (_cleanChromeUserAgent == null)
+        {
+            string defaultUa = core.Settings.UserAgent;
+            int edgIdx = defaultUa.IndexOf(" Edg/", StringComparison.OrdinalIgnoreCase);
+            _cleanChromeUserAgent = edgIdx > 0 ? defaultUa[..edgIdx] : defaultUa;
+        }
+        core.Settings.UserAgent = _cleanChromeUserAgent;
+
+        core.Settings.IsGeneralAutofillEnabled = false;
+        core.Settings.IsPasswordAutosaveEnabled = false;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+        core.Settings.IsSwipeNavigationEnabled = false;
+        core.Settings.IsStatusBarEnabled = false;
+
+        try
+        {
+            // Dark-capable sites render in Dark Mode; light-only sites keep white DefaultBackgroundColor
+            core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
+        }
+        catch { }
+
+        core.ContainsFullScreenElementChanged += (_, _) =>
+        {
+            if (_activeTab == tab)
+            {
+                SetFullScreenMode(core.ContainsFullScreenElement);
+            }
+        };
+
+        core.DownloadStarting += (_, e) => OnDownloadStarting(e);
+
+        // HTTPS-First Auto-Upgrade for public domains (0 RAM overhead)
+        core.NavigationStarting += (_, e) =>
+        {
+            if (e.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            {
+                ReadOnlySpan<char> host = RustAdblockFfi.ExtractHostSpan(e.Uri.AsSpan());
+                bool isLocal = host.Equals("localhost".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                               host.StartsWith("127.".AsSpan(), StringComparison.Ordinal) ||
+                               host.StartsWith("192.168.".AsSpan(), StringComparison.Ordinal) ||
+                               host.StartsWith("10.".AsSpan(), StringComparison.Ordinal) ||
+                               host.Equals("[::1]".AsSpan(), StringComparison.Ordinal);
+                if (!isLocal && !host.IsEmpty)
+                {
+                    e.Cancel = true;
+                    core.Navigate(string.Concat("https://", e.Uri.AsSpan(7)));
+                }
+            }
+        };
+
+        if (!string.IsNullOrEmpty(_engineScriptlet))
+        {
+            _ = core.AddScriptToExecuteOnDocumentCreatedAsync(_engineScriptlet);
+        }
+
+        core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+        core.WebResourceRequested += (_, args) => OnWebResourceRequested(tab, args);
+
+        core.DocumentTitleChanged += (_, _) =>
+        {
+            tab.Title = string.IsNullOrWhiteSpace(core.DocumentTitle) ? "Velo" : core.DocumentTitle;
+            UpdateTabButtonLabel(tab);
+            if (_activeTab == tab)
+            {
+                Text = $"{tab.Title} — Velo";
+            }
+        };
+
+        core.SourceChanged += (_, _) =>
+        {
+            tab.CurrentUrl = core.Source;
+            tab.FirstPartyHost = RustAdblockFfi.ExtractHostSpan(core.Source.AsSpan()).ToString();
+            if (_activeTab == tab)
+            {
+                if (!_addressPill.InputFocused)
+                {
+                    _addressPill.UrlText = core.Source;
+                }
+                _backBtn.Enabled = core.CanGoBack;
+                _forwardBtn.Enabled = core.CanGoForward;
+            }
+        };
+
+        core.NavigationCompleted += (_, _) =>
+        {
+            if (_activeTab == tab)
+            {
+                _backBtn.Enabled = core.CanGoBack;
+                _forwardBtn.Enabled = core.CanGoForward;
+            }
+            if (!string.IsNullOrEmpty(_engineScriptlet))
+            {
+                _ = core.ExecuteScriptAsync(_engineScriptlet);
+            }
+
+            // Reclaim unused pages from the browser process tree after page load finishes
+            NativeWin32.TrimEntireBrowserTreeWorkingSet();
+            RefreshShieldPopoverStats();
+        };
+
+        core.NewWindowRequested += async (_, e) =>
+        {
+            if (!e.IsUserInitiated)
+            {
+                e.Handled = true;
+                _blockedRequestsCount++;
+                RefreshShieldPopoverStats();
+                return;
+            }
+
+            ReadOnlySpan<char> popupUrl = e.Uri.AsSpan();
+            ReadOnlySpan<char> popupHost = RustAdblockFfi.ExtractHostSpan(popupUrl);
+            if (!popupHost.IsEmpty && RustAdblockFfi.ShouldBlock(popupUrl, popupHost, tab.FirstPartyHost.AsSpan(), 0))
+            {
+                e.Handled = true;
+                _blockedRequestsCount++;
+                RefreshShieldPopoverStats();
+                return;
+            }
+
+            // Payment / OAuth / 3DS popups (sized dialogs) preserve `window.opener` & session
+            if (e.WindowFeatures.HasSize && _webViewEnv != null)
+            {
+                CoreWebView2Deferral deferral = e.GetDeferral();
+                e.Handled = true;
+                try
+                {
+                    int w = e.WindowFeatures.HasSize ? (int)e.WindowFeatures.Width : 520;
+                    int h = e.WindowFeatures.HasSize ? (int)e.WindowFeatures.Height : 680;
+                    var popup = new VeloPopupWindow(w, h, Icon);
+                    popup.Show(this);
+                    await popup.WebView.EnsureCoreWebView2Async(_webViewEnv);
+                    popup.AttachCoreEvents(popup.WebView.CoreWebView2);
+                    e.NewWindow = popup.WebView.CoreWebView2;
+                }
+                finally
+                {
+                    deferral.Complete();
+                }
+                return;
+            }
+
+            e.Handled = true;
+            await CreateNewTabAsync(e.Uri);
+        };
+    }
+
+    private void OnDownloadStarting(CoreWebView2DownloadStartingEventArgs e)
+    {
+        e.Handled = true;
+
+        string downloadsDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Downloads");
+        if (!Directory.Exists(downloadsDir))
+        {
+            Directory.CreateDirectory(downloadsDir);
+        }
+
+        string fileName = Path.GetFileName(e.ResultFilePath);
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            fileName = "download_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        }
+
+        string destPath = GetUniqueFilePath(Path.Combine(downloadsDir, fileName));
+        e.ResultFilePath = destPath;
+
+        _downloadsPopover.TrackDownload(e.DownloadOperation, destPath);
+
+        if (!_downloadsPopover.Visible)
+        {
+            ToggleDownloadsPopover();
+        }
+    }
+
+    private static string GetUniqueFilePath(string fullPath)
+    {
+        if (!File.Exists(fullPath)) return fullPath;
+
+        string dir = Path.GetDirectoryName(fullPath) ?? string.Empty;
+        string name = Path.GetFileNameWithoutExtension(fullPath);
+        string ext = Path.GetExtension(fullPath);
+        int count = 1;
+        string candidate;
+        do
+        {
+            candidate = Path.Combine(dir, $"{name} ({count++}){ext}");
+        } while (File.Exists(candidate));
+        return candidate;
+    }
+
+    private void OnWebResourceRequested(VeloTab tab, CoreWebView2WebResourceRequestedEventArgs args)
+    {
+        CoreWebView2WebResourceContext ctx = args.ResourceContext;
+        if (ctx == CoreWebView2WebResourceContext.Media ||
+            ctx == CoreWebView2WebResourceContext.Font)
+        {
+            return;
+        }
+
+        string rawUrl = args.Request.Uri;
+        ReadOnlySpan<char> urlSpan = rawUrl.AsSpan();
+        ReadOnlySpan<char> hostSpan = RustAdblockFfi.ExtractHostSpan(urlSpan);
+        if (hostSpan.IsEmpty) return;
+
+        byte resourceType = ctx == CoreWebView2WebResourceContext.Document ? (byte)0 :
+                            ctx == CoreWebView2WebResourceContext.Ping ? (byte)14 : (byte)6;
+
+        if (RustAdblockFfi.ShouldBlock(urlSpan, hostSpan, tab.FirstPartyHost.AsSpan(), resourceType))
+        {
+            args.Response = _cachedBlockedResponse ?? _webViewEnv!.CreateWebResourceResponse(Stream.Null, 403, "BlockedByVeloShield", "");
+            _blockedRequestsCount++;
+            return;
+        }
+
+        if (hostSpan.EndsWith("google.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            hostSpan.EndsWith("googleapis.com".AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            CoreWebView2HttpRequestHeaders headers = args.Request.Headers;
+            headers.RemoveHeader("X-Client-Data");
+            headers.RemoveHeader("X-Chrome-UMA-Enabled");
+            headers.RemoveHeader("X-Chrome-Connected");
+            headers.RemoveHeader("X-Chrome-Variations");
+            headers.RemoveHeader("RLZ-Header");
+            headers.RemoveHeader("Sec-CH-UA-Full-Version-List");
+        }
+    }
+
+    // =========================================================================
+    // 30-SECOND NON-DESTRUCTIVE TAB FREEZER (NEVER KILLS TABS AT 5 MINUTES)
+    // =========================================================================
+    private async Task FreezeTabAfter30SecondsAsync(VeloTab tab)
+    {
+        tab.FreezeTimer.Stop();
+
+        if (_activeTab == tab || tab.IsFrozen || tab.View.CoreWebView2 == null)
+            return;
+
+        if (tab.View.CoreWebView2.IsDocumentPlayingAudio)
+        {
+            tab.FreezeTimer.Start();
+            return;
+        }
+
+        tab.IsFrozen = true;
+        UpdateTabButtonLabel(tab);
+
+        try
+        {
+            tab.View.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            await tab.View.CoreWebView2.TrySuspendAsync();
+        }
+        catch
+        {
+            // Ignore if page prevents immediate suspend
+        }
+
+        NativeWin32.TrimEntireBrowserTreeWorkingSet();
+        RefreshShieldPopoverStats();
+    }
+
+    private void ActivateTab(VeloTab tab)
+    {
+        HideAllPopovers();
+        if (_activeTab == tab) return;
+
+        if (_activeTab != null)
+        {
+            _activeTab.View.Visible = false;
+            if (_activeTab.View.CoreWebView2 != null)
+            {
+                _activeTab.View.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            }
+            _activeTab.TabPill.IsActiveTab = false;
+            _activeTab.TabPill.Invalidate();
+            _activeTab.FreezeTimer.Stop();
+            _activeTab.FreezeTimer.Start();
+        }
+
+        _activeTab = tab;
+        _activeTab.FreezeTimer.Stop();
+
+        if (_activeTab.View.CoreWebView2 != null)
+        {
+            _activeTab.View.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+        }
+
+        if (_activeTab.IsFrozen)
+        {
+            _activeTab.IsFrozen = false;
+            _activeTab.View.CoreWebView2?.Resume();
+            UpdateTabButtonLabel(_activeTab);
+        }
+
+        _activeTab.View.Visible = true;
+        _activeTab.View.BringToFront();
+        _activeTab.TabPill.IsActiveTab = true;
+        _activeTab.TabPill.Invalidate();
+
+        _addressPill.UrlText = _activeTab.CurrentUrl;
+        Text = $"{_activeTab.Title} — Velo";
+
+        if (_activeTab.View.CoreWebView2 != null)
+        {
+            _backBtn.Enabled = _activeTab.View.CoreWebView2.CanGoBack;
+            _forwardBtn.Enabled = _activeTab.View.CoreWebView2.CanGoForward;
+        }
+
+        RefreshShieldPopoverStats();
+    }
+
+    private void CloseTab(VeloTab tab)
+    {
+        HideAllPopovers();
+        if (_tabs.Count <= 1)
+        {
+            tab.View.CoreWebView2?.Navigate("https://www.google.com/");
+            return;
+        }
+
+        int idx = _tabs.IndexOf(tab);
+        tab.FreezeTimer.Stop();
+        tab.FreezeTimer.Dispose();
+        _tabs.Remove(tab);
+        _contentContainer.Controls.Remove(tab.View);
+        tab.View.Dispose();
+        tab.TabPill.Dispose();
+
+        RebuildTabStripUI();
+
+        if (_activeTab == tab)
+        {
+            _activeTab = null;
+            VeloTab nextTab = _tabs[Math.Max(0, idx - 1)];
+            ActivateTab(nextTab);
+        }
+
+        NativeWin32.TrimEntireBrowserTreeWorkingSet(compactGc: true);
+        RefreshShieldPopoverStats();
+    }
+
+    private void RebuildTabStripUI()
+    {
+        _tabStrip.SuspendLayout();
+        _tabStrip.Controls.Clear();
+        foreach (VeloTab t in _tabs)
+        {
+            _tabStrip.Controls.Add(t.TabPill);
+        }
+        _tabStrip.Controls.Add(_newTabBtn);
+        _tabStrip.ResumeLayout();
+    }
+
+    private static void UpdateTabButtonLabel(VeloTab tab)
+    {
+        tab.TabPill.IsFrozenTab = tab.IsFrozen;
+        tab.TabPill.Text = tab.Title;
+        tab.TabPill.Invalidate();
+    }
+
+    private string? _pendingUpdateZipUrl;
+    private string? _pendingUpdateTag;
+    private bool _isUpdating;
+
+    private static Version CurrentAppVersion =>
+        Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
+
+    private async Task CheckForUpdatesQuietlyAsync()
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("Velo-Browser-Updater/1.0");
+            string json = await http.GetStringAsync("https://api.github.com/repos/iansitooas/Velo/releases/latest");
+            using var doc = JsonDocument.Parse(json);
+            JsonElement root = doc.RootElement;
+
+            if (!root.TryGetProperty("tag_name", out JsonElement tagEl)) return;
+            string tag = tagEl.GetString() ?? string.Empty;
+            string cleanVerStr = tag.TrimStart('v', 'V');
+            if (!Version.TryParse(cleanVerStr, out Version? latestVer)) return;
+
+            Version cur = new(CurrentAppVersion.Major, CurrentAppVersion.Minor, Math.Max(0, CurrentAppVersion.Build));
+            Version lat = new(latestVer.Major, latestVer.Minor, Math.Max(0, latestVer.Build));
+
+            if (lat > cur && root.TryGetProperty("assets", out JsonElement assets))
+            {
+                foreach (JsonElement asset in assets.EnumerateArray())
+                {
+                    string name = asset.GetProperty("name").GetString() ?? "";
+                    if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _pendingUpdateZipUrl = asset.GetProperty("browser_download_url").GetString();
+                        _pendingUpdateTag = tag;
+                        _shieldPopover.UpdateAvailable = true;
+                        _shieldPopover.UpdateStatusText = $"Install Update {tag}";
+                        _shieldBtn.HasActiveBadge = true;
+                        _shieldBtn.Invalidate();
+                        if (_shieldPopover.Visible) _shieldPopover.Invalidate();
+                        return;
+                    }
+                }
+            }
+
+            _shieldPopover.UpdateAvailable = false;
+            _shieldPopover.UpdateStatusText = $"Up to date (v{cur})";
+            if (_shieldPopover.Visible) _shieldPopover.Invalidate();
+        }
+        catch
+        {
+            _shieldPopover.UpdateStatusText = $"v{CurrentAppVersion.Major}.{CurrentAppVersion.Minor}.{Math.Max(0, CurrentAppVersion.Build)} · Check Updates";
+        }
+    }
+
+    private async Task HandleUpdateActionAsync()
+    {
+        if (_isUpdating) return;
+
+        if (string.IsNullOrEmpty(_pendingUpdateZipUrl))
+        {
+            _shieldPopover.UpdateStatusText = "Checking GitHub...";
+            _shieldPopover.Invalidate();
+            await CheckForUpdatesQuietlyAsync();
+            return;
+        }
+
+        _isUpdating = true;
+        try
+        {
+            _shieldPopover.UpdateStatusText = $"Downloading {_pendingUpdateTag}...";
+            _shieldPopover.Invalidate();
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "VeloUpdate");
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            Directory.CreateDirectory(tempDir);
+
+            string zipPath = Path.Combine(tempDir, "VeloUpdate.zip");
+            string extractDir = Path.Combine(tempDir, "extracted");
+
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) })
+            {
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("Velo-Browser-Updater/1.0");
+                byte[] data = await http.GetByteArrayAsync(_pendingUpdateZipUrl);
+                await File.WriteAllBytesAsync(zipPath, data);
+            }
+
+            _shieldPopover.UpdateStatusText = "Installing & restarting...";
+            _shieldPopover.Invalidate();
+
+            ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+
+            string appDir = AppContext.BaseDirectory.TrimEnd('\\');
+            string exePath = Application.ExecutablePath;
+            int pid = Environment.ProcessId;
+
+            string updaterBat = Path.Combine(tempDir, "apply_update.bat");
+            string script = $"""
+                @echo off
+                :waitloop
+                tasklist /FI "PID eq {pid}" 2>NUL | find /I "{pid}" >NUL
+                if not errorlevel 1 (
+                    timeout /t 1 /nobreak >NUL
+                    goto waitloop
+                )
+                xcopy /E /Y /I "{extractDir}\*" "{appDir}\" >NUL
+                start "" "{exePath}"
+                rmdir /S /Q "{tempDir}"
+                """;
+            File.WriteAllText(updaterBat, script, Encoding.ASCII);
+
+            Process.Start(new ProcessStartInfo("cmd.exe", $"/C \"{updaterBat}\"")
+            {
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            Application.Exit();
+        }
+        catch
+        {
+            _shieldPopover.UpdateStatusText = "Update failed · Retry";
+            _shieldPopover.Invalidate();
+            _isUpdating = false;
+        }
+    }
+
+    public void OpenExternalUrl(string url)
+    {
+        if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OpenExternalUrl(url));
+            return;
+        }
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        Activate();
+        _ = CreateNewTabAsync(url);
+    }
+
+    // =========================================================================
+    // HARDCODED GOOGLE SEARCH PROVIDER (WITH NATIVE AI OVERVIEW & URL SANITIZER)
+    // =========================================================================
+    private static string ResolveOmniboxInput(string rawInput)
+    {
+        string trimmed = (rawInput ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return "https://www.google.com/";
+
+        bool looksLikeUrl = !trimmed.Contains(' ') &&
+            (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+             trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+             trimmed.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) ||
+             (trimmed.Contains('.') && !trimmed.StartsWith('.') && !trimmed.EndsWith('.')));
+
+        if (looksLikeUrl)
+        {
+            if (!trimmed.Contains("://", StringComparison.Ordinal))
+                trimmed = "https://" + trimmed;
+
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? candidate))
+                return SanitizeGoogleSearchUrl(candidate).ToString();
+        }
+
+        string encoded = Uri.EscapeDataString(trimmed);
+        return $"https://www.google.com/search?q={encoded}&ie=UTF-8";
+    }
+
+    private static Uri SanitizeGoogleSearchUrl(Uri uri)
+    {
+        if (!uri.Host.EndsWith("google.com", StringComparison.OrdinalIgnoreCase) ||
+            !uri.AbsolutePath.Equals("/search", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrEmpty(uri.Query))
+        {
+            return uri;
+        }
+
+        var query = HttpUtility.ParseQueryString(uri.Query);
+        foreach (string key in query.AllKeys.Where(k => k != null).ToArray()!)
+        {
+            if (GoogleTrackingParams.Contains(key!))
+            {
+                query.Remove(key);
+            }
+        }
+
+        var builder = new UriBuilder(uri) { Query = query.ToString() ?? string.Empty };
+        return builder.Uri;
+    }
+}
+
+internal static class Program
+{
+    private const string PipeName = "VeloBrowserSingleInstancePipe";
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        string? urlArg = args.FirstOrDefault(a =>
+            !string.IsNullOrWhiteSpace(a) && !a.StartsWith("-", StringComparison.Ordinal));
+
+        using var mutex = new Mutex(true, "Global\\VeloBrowserSingleInstanceMutex", out bool isFirstInstance);
+        if (!isFirstInstance)
+        {
+            if (!string.IsNullOrWhiteSpace(urlArg))
+            {
+                SendUrlToRunningInstance(urlArg);
+            }
+            return;
+        }
+
+        EnsureRegisteredAsWindowsBrowser();
+
+        var startupWatch = Stopwatch.StartNew();
+        ApplicationConfiguration.Initialize();
+        var window = new VeloWindow(startupWatch, urlArg);
+        StartSingleInstancePipeServer(window);
+        Application.Run(window);
+    }
+
+    private static void SendUrlToRunningInstance(string url)
+    {
+        try
+        {
+            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+            client.Connect(1500);
+            using var writer = new StreamWriter(client, Encoding.UTF8) { AutoFlush = true };
+            writer.WriteLine(url);
+        }
+        catch { }
+    }
+
+    private static void StartSingleInstancePipeServer(VeloWindow window)
+    {
+        var thread = new Thread(() =>
+        {
+            while (true)
+            {
+                try
+                {
+                    using var server = new NamedPipeServerStream(PipeName, PipeDirection.In);
+                    server.WaitForConnection();
+                    using var reader = new StreamReader(server, Encoding.UTF8);
+                    string? url = reader.ReadLine();
+                    if (!string.IsNullOrWhiteSpace(url))
+                    {
+                        window.OpenExternalUrl(url);
+                    }
+                }
+                catch { }
+            }
+        })
+        { IsBackground = true };
+        thread.Start();
+    }
+
+    // Registers Velo in HKCU so it appears in Windows Settings -> Default Apps (no admin required)
+    private static void EnsureRegisteredAsWindowsBrowser()
+    {
+        try
+        {
+            string exePath = Application.ExecutablePath;
+            string openCmd = $"\"{exePath}\" \"%1\"";
+
+            using (var progId = Registry.CurrentUser.CreateSubKey(@"Software\Classes\VeloURL"))
+            {
+                progId.SetValue("", "Velo URL");
+                progId.SetValue("URL Protocol", "");
+                using var icon = progId.CreateSubKey("DefaultIcon");
+                icon.SetValue("", $"\"{exePath}\",0");
+                using var cmd = progId.CreateSubKey(@"shell\open\command");
+                cmd.SetValue("", openCmd);
+            }
+
+            using (var client = Registry.CurrentUser.CreateSubKey(@"Software\Clients\StartMenuInternet\Velo"))
+            {
+                client.SetValue("", "Velo");
+                using var icon = client.CreateSubKey("DefaultIcon");
+                icon.SetValue("", $"\"{exePath}\",0");
+                using var cmd = client.CreateSubKey(@"shell\open\command");
+                cmd.SetValue("", $"\"{exePath}\"");
+
+                using var caps = client.CreateSubKey("Capabilities");
+                caps.SetValue("ApplicationName", "Velo");
+                caps.SetValue("ApplicationDescription", "Velo — Ultra-fast lightweight browser");
+                caps.SetValue("ApplicationIcon", $"\"{exePath}\",0");
+
+                using var urlAssoc = caps.CreateSubKey("URLAssociations");
+                urlAssoc.SetValue("http", "VeloURL");
+                urlAssoc.SetValue("https", "VeloURL");
+
+                using var fileAssoc = caps.CreateSubKey("FileAssociations");
+                fileAssoc.SetValue(".html", "VeloURL");
+                fileAssoc.SetValue(".htm", "VeloURL");
+            }
+
+            using var regApps = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications");
+            regApps.SetValue("Velo", @"Software\Clients\StartMenuInternet\Velo\Capabilities");
+        }
+        catch { }
+    }
+}

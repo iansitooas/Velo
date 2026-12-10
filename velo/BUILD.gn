@@ -1,0 +1,50 @@
+# ==============================================================================
+# VELO MASTER BUILD TARGET (//velo/BUILD.gn)
+# ==============================================================================
+
+import("//build/compiler/velo_optimizations.gni")
+import("//build/rust/rust_static_library.gni")
+
+rust_static_library("velo_adblock_rust") {
+  crate_name = "velo_adblock_rs"
+  crate_root = "components/adblock/src/lib.rs"
+  sources = [ "components/adblock/src/lib.rs" ]
+  edition = "2021"
+  configs += [ ":velo_speed_config" ]
+}
+
+static_library("velo_core") {
+  sources = [
+    "common/velo_features.cc",
+    "common/velo_features.h",
+    "browser/performance/velo_tab_freezer.cc",
+    "browser/performance/velo_tab_freezer.h",
+    "browser/search/velo_google_search_provider.cc",
+    "browser/search/velo_google_search_provider.h",
+    "browser/net/velo_privacy_network_delegate.cc",
+    "browser/net/velo_privacy_network_delegate.h",
+    "components/adblock/velo_adblock_service.cc",
+    "components/adblock/velo_adblock_service.h",
+    "components/adblock/velo_adblock_url_loader_throttle.cc",
+    "components/adblock/velo_adblock_url_loader_throttle.h",
+    "browser/ui/views/velo_minimal_toolbar_view.cc",
+    "browser/ui/views/velo_minimal_toolbar_view.h",
+  ]
+
+  deps = [
+    ":velo_adblock_rust",
+    "//base",
+    "//content/public/browser",
+    "//content/public/common",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//third_party/blink/public/common",
+    "//ui/base",
+    "//ui/gfx",
+    "//ui/views",
+    "//url",
+  ]
+
+  configs += [ "//build/compiler:velo_speed_config" ]
+}

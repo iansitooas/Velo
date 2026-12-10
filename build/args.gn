@@ -1,0 +1,94 @@
+# ==============================================================================
+# VELO BROWSER — PRODUCTION GN BUILD ARGUMENTS (args.gn)
+# Base: Chromium Stable | Target: x86_64 AVX2 + ThinLTO + PGO
+# Objective: <1s cold startup, <400MB RAM (10 active tabs), 2x JS/UI fluidity
+# ==============================================================================
+
+# --- 1. Core Release & Compiler Pipeline (Thorium-grade optimizations) ---
+is_official_build = true
+is_debug = false
+is_component_build = false
+is_clang = true
+use_lld = true
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+exclude_unwind_tables = true
+
+# ThinLTO + CFI Optimizations
+use_thin_lto = true
+thin_lto_enable_optimizations = true
+is_cfi = false
+use_cfi_icall = false
+use_cfi_cast = false
+
+# Profile-Guided Optimization (PGO)
+# 0 = off, 1 = instrument, 2 = optimize using official/custom profdata
+chrome_pgo_phase = 2
+
+# --- 2. V8 & Blink Maximum Performance Tuning ---
+v8_enable_fast_mksnapshot = true
+v8_enable_maglev = true
+v8_enable_turbofan = true
+v8_enable_sparkplug = true
+v8_enable_webassembly = true
+v8_enable_pointer_compression = true
+v8_enable_pointer_compression_shared_cage = true
+v8_enable_sandbox = true
+v8_enable_short_builtin_calls = true
+v8_enable_lazy_source_positions = true
+v8_enable_gdbjit = false
+v8_enable_disassembler = false
+v8_enable_object_print = false
+v8_enable_verify_heap = false
+v8_enable_runtime_call_stats = false
+
+# PartitionAlloc Memory Footprint Reduction (<400MB target for 10 tabs)
+use_partition_alloc = true
+use_partition_alloc_as_malloc = true
+enable_backup_ref_ptr_support = false # Eliminates MiraclePtr CPU/RAM overhead
+enable_dangling_raw_ptr_checks = false
+enable_pointer_arithmetic_trait_check = false
+
+# --- 3. Stripping Telemetry, Google Services, Bloat & Smart Features ---
+google_api_key = ""
+google_default_client_id = ""
+google_default_client_secret = ""
+use_official_google_api_keys = false
+
+# Disable SafeBrowsing (zero background phoning home or local DB RAM overhead)
+safe_browsing_mode = 0
+
+# Disable Field Trials, UMA, Crash Reporting & Variations
+fieldtrial_testing_like_official_build = true
+enable_reporting = false
+enable_crashpad = false
+
+# Disable Extensions / Chrome Web Store / Apps / PDF / Printing bloat
+enable_extensions = false
+enable_plugins = false
+enable_pdf = false
+enable_print_preview = false
+enable_basic_printing = false
+enable_service_discovery = false
+enable_mdns = false
+
+# Disable AI/ML Local Bloat, VR, Media Router (Cast), and Background Services
+enable_ml_internal = false
+enable_screen_ai_service = false
+enable_vr = false
+enable_arcore = false
+enable_openxr = false
+enable_media_remoting = false
+enable_remoting = false
+enable_background_mode = false
+enable_background_contents = false
+enable_hangout_services_extension = false
+enable_widevine = false
+
+# --- 4. Codec & Hardware Acceleration Support ---
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+enable_av1_decoder = true
+enable_dav1d_decoder = true
+use_vaapi = true

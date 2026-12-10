@@ -1,0 +1,8 @@
+# Build artifacts
+shell/bin/
+shell/obj/
+velo/components/adblock/target/
+*.log
+*.tmp
+*.user
+.vs/

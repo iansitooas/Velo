@@ -1,0 +1,45 @@
+name: Velo Release Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust Adblock Engine (AVX2)
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
+          cargo build --release --manifest-path velo/components/adblock/Cargo.toml
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish Velo Browser (win-x64)
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq "main") { $ver = "1.0.0" }
+          dotnet publish shell/Velo.csproj -c Release -r win-x64 --self-contained false -p:Version=$ver -o dist/Velo
+          Compress-Archive -Path dist/Velo/* -DestinationPath Velo-win-x64.zip -Force
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Velo-win-x64.zip
+          generate_release_notes: true

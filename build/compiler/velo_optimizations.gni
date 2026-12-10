@@ -1,0 +1,59 @@
+# ==============================================================================
+# VELO COMPILER FLAGS (//build/compiler/velo_optimizations.gni)
+# Injected into //build/config/compiler/BUILD.gn for V8, Blink, cc, and viz
+# ==============================================================================
+
+declare_args() {
+  # Enables x86-64-v3 (AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE)
+  velo_enable_avx2 = true
+
+  # Enables aggressive vectorization and loop unrolling in hot paths (V8/Blink)
+  velo_aggressive_vectorization = true
+}
+
+config("velo_speed_config") {
+  cflags = [
+    "-O3",
+    "-fdata-sections",
+    "-ffunction-sections",
+    "-fno-semantic-interposition",
+    "-fno-plt",
+    "-fomit-frame-pointer",
+    "-momit-leaf-frame-pointer",
+    "-fmerge-all-constants",
+  ]
+
+  if (velo_enable_avx2) {
+    cflags += [
+      "-march=x86-64-v3",
+      "-mtune=generic",
+      "-mavx2",
+      "-mfma",
+      "-mbmi",
+      "-mbmi2",
+      "-mlzcnt",
+      "-mmovbe",
+      "-maes",
+      "-mpclmul",
+    ]
+  }
+
+  if (velo_aggressive_vectorization) {
+    cflags += [
+      "-fvectorize",
+      "-fslp-vectorize",
+      "-funroll-loops",
+      "-mllvm",
+      "-inline-threshold=450",
+      "-mllvm",
+      "-extra-vectorizer-passes",
+    ]
+  }
+
+  ldflags = [
+    "-Wl,--icf=all",
+    "-Wl,--gc-sections",
+    "-Wl,-O2",
+    "-Wl,--lto-O3",
+  ]
+}
