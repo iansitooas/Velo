@@ -2156,6 +2156,7 @@ internal sealed class VeloWindow : Form
         {
             Dock = DockStyle.Fill,
             DefaultBackgroundColor = Color.White,
+            AllowExternalDrop = true,
             Visible = false
         };
         _contentContainer.Controls.Add(webView);
@@ -2197,6 +2198,15 @@ internal sealed class VeloWindow : Form
         core.Settings.AreBrowserAcceleratorKeysEnabled = true;
         core.Settings.IsSwipeNavigationEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
+
+        // Allow clipboard image paste (Ctrl+V) for Gemini, Discord, WhatsApp, ChatGPT, etc.
+        core.PermissionRequested += (_, e) =>
+        {
+            if (e.PermissionKind == CoreWebView2PermissionKind.ClipboardRead)
+            {
+                e.State = CoreWebView2PermissionState.Allow;
+            }
+        };
 
         try
         {
