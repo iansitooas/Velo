@@ -2294,6 +2294,20 @@ internal sealed class VeloWindow : Form
                 return;
             }
 
+            // Pass native app protocols (steam://, discord://, mailto:) directly to Windows
+            if (e.Uri.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) ||
+                e.Uri.StartsWith("discord://", StringComparison.OrdinalIgnoreCase) ||
+                e.Uri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
+            {
+                e.Handled = true;
+                try
+                {
+                    Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true });
+                }
+                catch { }
+                return;
+            }
+
             ReadOnlySpan<char> popupUrl = e.Uri.AsSpan();
             ReadOnlySpan<char> popupHost = RustAdblockFfi.ExtractHostSpan(popupUrl);
             if (!popupHost.IsEmpty && RustAdblockFfi.ShouldBlock(popupUrl, popupHost, tab.FirstPartyHost.AsSpan(), 0))
