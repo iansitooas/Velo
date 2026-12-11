@@ -1826,6 +1826,7 @@ internal sealed class VeloWindow : Form
     private VeloTab? _activeTab;
     private CoreWebView2Environment? _webViewEnv;
     private CoreWebView2WebResourceResponse? _cachedBlockedResponse;
+    private CoreWebView2WebResourceResponse? _cachedBlockedJsonResponse;
     private readonly Task<CoreWebView2Environment> _envBootTask;
 
     private long _blockedRequestsCount;
@@ -2427,6 +2428,11 @@ internal sealed class VeloWindow : Form
         {
             _webViewEnv = await _envBootTask;
             _cachedBlockedResponse = _webViewEnv.CreateWebResourceResponse(Stream.Null, 403, "BlockedByVeloShield", "");
+            _cachedBlockedJsonResponse = _webViewEnv.CreateWebResourceResponse(
+                new MemoryStream(Encoding.UTF8.GetBytes("{}")),
+                200,
+                "OK",
+                "Content-Type: application/json; charset=utf-8");
 
             await CreateNewTabAsync(_initialUrl);
 
@@ -2771,7 +2777,13 @@ internal sealed class VeloWindow : Form
 
         if (RustAdblockFfi.ShouldBlock(urlSpan, hostSpan, tab.FirstPartyHost.AsSpan(), resourceType))
         {
-            args.Response = _cachedBlockedResponse ?? _webViewEnv!.CreateWebResourceResponse(Stream.Null, 403, "BlockedByVeloShield", "");
+            // For Fetch/XHR requests, return a valid empty JSON `{}` so `response.json()` never
+            // throws "Unexpected end of JSON input" on any website.
+            bool isApiCall = ctx == CoreWebView2WebResourceContext.XmlHttpRequest ||
+                             ctx == CoreWebView2WebResourceContext.Fetch;
+            args.Response = isApiCall
+                ? (_cachedBlockedJsonResponse ?? _webViewEnv!.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes("{}")), 200, "OK", "Content-Type: application/json"))
+                : (_cachedBlockedResponse ?? _webViewEnv!.CreateWebResourceResponse(Stream.Null, 403, "BlockedByVeloShield", ""));
             _blockedRequestsCount++;
             return;
         }
