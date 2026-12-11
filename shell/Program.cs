@@ -2261,6 +2261,7 @@ internal sealed class VeloWindow : Form
     private readonly List<string> _recentDomains = new();
     private readonly List<string> _bookmarks = new();
     private readonly Stack<string> _closedTabUrls = new();
+    private readonly Panel _bookmarksBar = new() { Dock = DockStyle.Top, Height = 28, Visible = false, Padding = new Padding(10, 2, 10, 2) };
     private readonly bool _isIncognito;
     private readonly System.Windows.Forms.Timer _suggestDebounceTimer;
     private CancellationTokenSource? _suggestCts;
@@ -2302,6 +2303,7 @@ internal sealed class VeloWindow : Form
         _envBootTask = CreateVeloEnvironmentAsync();
         InitializeAdblockScriptletPayload();
         LoadBookmarks();
+        LoadLastSessionIntoClosedStack();
 
         Text = _isIncognito ? "Velo Private" : "Velo";
         try
@@ -2526,8 +2528,14 @@ internal sealed class VeloWindow : Form
         Controls.Add(_downloadsPopover);
         Controls.Add(_shieldPopover);
         Controls.Add(_contentContainer);
+        Controls.Add(_bookmarksBar);
         Controls.Add(_toolbarPanel);
         Controls.Add(_headerBar);
+
+        _bookmarksBar.BackColor = Color.FromArgb(14, 17, 24);
+        RebuildBookmarksBar();
+
+        FormClosing += (_, _) => OnVeloFormClosing();
 
         Load += (_, _) =>
         {
@@ -2921,6 +2929,12 @@ internal sealed class VeloWindow : Form
         {
             _findBar.Location = new Point(Width - _findBar.Width - 18, _headerBar.Height + _toolbarPanel.Height + 8);
             _findBar.OpenAndFocus();
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Shift | Keys.B))
+        {
+            _bookmarksBar.Visible = !_bookmarksBar.Visible;
+            if (_bookmarksBar.Visible) RebuildBookmarksBar();
             return true;
         }
         if (keyData == (Keys.Control | Keys.Shift | Keys.T))
@@ -3831,6 +3845,120 @@ internal sealed class VeloWindow : Form
             File.WriteAllLines(BookmarksFilePath, _bookmarks);
         }
         catch { }
+        RebuildBookmarksBar();
+    }
+
+    private static string LastSessionFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "VeloBrowser", "last_session.txt");
+
+    private void LoadLastSessionIntoClosedStack()
+    {
+        if (_isIncognito) return;
+        try
+        {
+            if (File.Exists(LastSessionFilePath))
+            {
+                string[] lines = File.ReadAllLines(LastSessionFilePath);
+                for (int i = lines.Length - 1; i >= 0; i--)
+                {
+                    string u = lines[i].Trim();
+                    if (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                        u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _closedTabUrls.Push(u);
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void RebuildBookmarksBar()
+    {
+        _bookmarksBar.SuspendLayout();
+        _bookmarksBar.Controls.Clear();
+        int x = 10;
+        foreach (string bm in _bookmarks.Take(12))
+        {
+            string label = bm;
+            if (Uri.TryCreate(bm, UriKind.Absolute, out Uri? u))
+                label = u.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? u.Host[4..] : u.Host;
+            if (label.Length > 20) label = label[..19] + "…";
+
+            var chip = new Label
+            {
+                Text = "★ " + label,
+                AutoSize = true,
+                ForeColor = Color.FromArgb(203, 213, 225),
+                BackColor = Color.FromArgb(24, 30, 44),
+                Font = UiPalette.FontChip,
+                Padding = new Padding(8, 3, 8, 3),
+                Cursor = Cursors.Hand,
+                Location = new Point(x, 3),
+                Tag = bm
+            };
+            chip.MouseEnter += (_, _) => chip.BackColor = Color.FromArgb(38, 48, 70);
+            chip.MouseLeave += (_, _) => chip.BackColor = Color.FromArgb(24, 30, 44);
+            chip.MouseUp += (_, e) =>
+            {
+                if (chip.Tag is not string targetUrl) return;
+                if (e.Button == MouseButtons.Middle)
+                {
+                    _ = CreateNewTabAsync(targetUrl);
+                }
+                else if (e.Button == MouseButtons.Left && _activeTab?.View.CoreWebView2 != null)
+                {
+                    _activeTab.View.CoreWebView2.Navigate(targetUrl);
+                    _activeTab.View.Focus();
+                }
+            };
+            _bookmarksBar.Controls.Add(chip);
+            x += chip.PreferredWidth + 6;
+            if (x > Math.Max(600, Width - 40)) break;
+        }
+        _bookmarksBar.ResumeLayout();
+    }
+
+    private void OnVeloFormClosing()
+    {
+        try
+        {
+            if (!_isIncognito)
+            {
+                var urls = _tabs
+                    .Select(t => t.CurrentUrl)
+                    .Where(u => !string.IsNullOrWhiteSpace(u) &&
+                                !u.Equals("https://www.google.com/", StringComparison.OrdinalIgnoreCase))
+                    .Take(15)
+                    .ToArray();
+                string? dir = Path.GetDirectoryName(LastSessionFilePath);
+                if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllLines(LastSessionFilePath, urls);
+
+                // Trim oversized disk cache (> 180 MB) without touching cookies/logins
+                string cacheDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "VeloBrowser", "UserData", "EBWebView", "Default", "Cache", "Cache_Data");
+                if (Directory.Exists(cacheDir))
+                {
+                    long totalBytes = 0;
+                    var files = Directory.GetFiles(cacheDir);
+                    foreach (string f in files)
+                    {
+                        try { totalBytes += new FileInfo(f).Length; } catch { }
+                    }
+                    if (totalBytes > 180L * 1024 * 1024)
+                    {
+                        foreach (string f in files)
+                        {
+                            try { File.Delete(f); } catch { }
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
     }
 
     private List<OmniboxSuggestion> BuildLocalSuggestions(string query)
@@ -3909,7 +4037,9 @@ internal sealed class VeloWindow : Form
 
     public void OpenExternalUrl(string url)
     {
-        if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+        bool focusOnly = url.Equals("__FOCUS__", StringComparison.Ordinal);
+        if (!focusOnly &&
+            !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
             !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
         {
             return;
@@ -3931,7 +4061,10 @@ internal sealed class VeloWindow : Form
         NativeWin32.ForceForegroundWindow(Handle);
         BringToFront();
         Activate();
-        _ = CreateNewTabAsync(url);
+        if (!focusOnly)
+        {
+            _ = CreateNewTabAsync(url);
+        }
     }
 
     // =========================================================================
@@ -3998,10 +4131,7 @@ internal static class Program
         using var mutex = new Mutex(true, "Global\\VeloBrowserSingleInstanceMutex", out bool isFirstInstance);
         if (!isFirstInstance)
         {
-            if (!string.IsNullOrWhiteSpace(urlArg))
-            {
-                SendUrlToRunningInstance(urlArg);
-            }
+            SendUrlToRunningInstance(string.IsNullOrWhiteSpace(urlArg) ? "__FOCUS__" : urlArg);
             return;
         }
 

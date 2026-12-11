@@ -7,9 +7,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Velo</AssemblyName>
-    <Version>1.0.14</Version>
+    <Version>1.0.15</Version>
     <ApplicationIcon>velo.ico</ApplicationIcon>
     <Optimize>true</Optimize>
+    <PublishReadyToRun>true</PublishReadyToRun>
     <TieredPGO>true</TieredPGO>
     <OptimizationPreference>Speed</OptimizationPreference>
     <ServerGarbageCollection>false</ServerGarbageCollection>
