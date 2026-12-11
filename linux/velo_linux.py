@@ -8,12 +8,15 @@ Velo Browser - Modern Minimalist Linux Shell (GTK3 + WebKit2GTK)
 - Keyboard Shortcuts: Ctrl+T, Ctrl+W, Ctrl+L, Ctrl+R, F11
 """
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 try:
@@ -31,6 +34,8 @@ except Exception as e:
 
 
 CONFIG_PATH = Path.home() / ".config" / "velo" / "config.json"
+REMOTE_SCRIPT_URL = "https://raw.githubusercontent.com/iansitooas/Velo/main/linux/velo_linux.py"
+REMOTE_ICON_URL = "https://raw.githubusercontent.com/iansitooas/Velo/main/linux/velo.png"
 
 ACCENT_PRESETS = [
     ("Emerald", "#6ee7b7", "#112b23"),
@@ -141,6 +146,9 @@ class VeloLinuxWindow(Gtk.Window):
 
         self.add_tab(start_url)
         self.show_all()
+
+        # Silent background auto-update check (zero startup delay)
+        threading.Thread(target=self._check_for_updates_bg, daemon=True).start()
 
     def _apply_css(self):
         accent = self.accent
@@ -450,6 +458,12 @@ class VeloLinuxWindow(Gtk.Window):
         self.default_status_lbl.set_xalign(0)
         box.pack_start(self.default_status_lbl, False, False, 0)
 
+        self.btn_restart_update = Gtk.Button(label="Actualización lista · Reiniciar")
+        self.btn_restart_update.get_style_context().add_class("velo-action-btn")
+        self.btn_restart_update.connect("clicked", self.on_restart_for_update)
+        self.btn_restart_update.set_no_show_all(True)
+        box.pack_start(self.btn_restart_update, False, False, 4)
+
         box.show_all()
         self.shield_pop.add(box)
         self.btn_shield.connect("clicked", self.on_open_shield)
@@ -501,6 +515,41 @@ class VeloLinuxWindow(Gtk.Window):
             self.default_status_lbl.set_text("Configurado como predeterminado.")
         except Exception:
             self.default_status_lbl.set_text("No se pudo ejecutar xdg-settings.")
+
+    def _check_for_updates_bg(self):
+        try:
+            current_path = Path(__file__).resolve()
+            if not current_path.exists() or not os.access(current_path.parent, os.W_OK):
+                return
+            local_bytes = current_path.read_bytes()
+            req = urllib.request.Request(REMOTE_SCRIPT_URL, headers={"User-Agent": "Velo-Linux-Updater"})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                remote_bytes = resp.read()
+            if b"class VeloLinuxWindow" not in remote_bytes or b"Gtk.main()" not in remote_bytes:
+                return
+            if hashlib.sha256(remote_bytes).hexdigest() != hashlib.sha256(local_bytes).hexdigest():
+                tmp = current_path.with_suffix(".py.tmp")
+                tmp.write_bytes(remote_bytes)
+                os.chmod(tmp, 0o755)
+                os.replace(tmp, current_path)
+                # Ensure icon is up to date too
+                icon_path = current_path.parent / "velo.png"
+                if not icon_path.exists():
+                    try:
+                        urllib.request.urlretrieve(REMOTE_ICON_URL, str(icon_path))
+                    except Exception:
+                        pass
+                GLib.idle_add(self._notify_update_ready)
+        except Exception:
+            pass
+
+    def _notify_update_ready(self):
+        self.btn_restart_update.show()
+        self.btn_shield.set_tooltip_text("Velo Shield · Actualización lista (clic para reiniciar)")
+        return False
+
+    def on_restart_for_update(self, _btn):
+        os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
 
     def current_webview(self):
         idx = self.notebook.get_current_page()
