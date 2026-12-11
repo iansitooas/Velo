@@ -6,7 +6,7 @@ description = "Zero-allocation Rust uBlock Origin-compatible filter engine for V
 
 [lib]
 name = "velo_adblock_rs"
-crate-type = ["rlib", "staticlib", "cdylib"]
+crate-type = ["staticlib", "cdylib"]
 
 [profile.release]
 opt-level = 3

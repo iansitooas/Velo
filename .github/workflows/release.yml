@@ -45,30 +45,3 @@ jobs:
             Velo-win-x64.zip
             install_velo.ps1
           generate_release_notes: true
-
-  build-linux-rust:
-    runs-on: ubuntu-24.04
-    needs: build-release
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install GTK3 & WebKit2GTK dev libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev pkg-config
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build Native Rust Velo Linux Binary
-        run: |
-          cargo build --release --manifest-path linux/velo-rust/Cargo.toml
-          tar -czf Velo-linux-x64.tar.gz -C linux/velo-rust/target/release velo
-
-      - name: Upload Linux Rust Binary to Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            Velo-linux-x64.tar.gz
-            linux/install_velo.sh

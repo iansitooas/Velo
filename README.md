@@ -22,18 +22,6 @@ irm https://raw.githubusercontent.com/iansitooas/Velo/main/install_velo.ps1 | ie
 
 ---
 
-## Instalación Fácil (Linux: Ubuntu / Debian / Arch / Fedora)
-
-Abrí la terminal y ejecutá:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/iansitooas/Velo/main/linux/install_velo.sh | bash
-```
-
-Luego ejecutá `velo` desde la terminal o buscalo como **Velo Browser** en tu menú de aplicaciones.
-
----
-
 ## Arquitectura y Decisiones de Ingeniería
 
 | Objetivo | Implementación Técnica en Velo |
