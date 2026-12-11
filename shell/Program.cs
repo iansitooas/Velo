@@ -995,6 +995,7 @@ internal sealed class VeloShieldPopover : Control
     private int _hoverSwatch = -1;
     private bool _hoverDefaultBtn;
     private bool _hoverUpdateBtn;
+    private bool _hoverIncognitoBtn;
 
     public long BlockedCount { get; set; }
     public int FrozenTabsCount { get; set; }
@@ -1008,10 +1009,11 @@ internal sealed class VeloShieldPopover : Control
     public event Action<Color>? ThemeColorSelected;
     public event Action? SetDefaultBrowserRequested;
     public event Action? UpdateActionRequested;
+    public event Action? IncognitoRequested;
 
     public VeloShieldPopover()
     {
-        Size = new Size(296, 274);
+        Size = new Size(296, 310);
         Visible = false;
         Cursor = Cursors.Hand;
         SetStyle(ControlStyles.AllPaintingInWmPaint |
@@ -1024,6 +1026,7 @@ internal sealed class VeloShieldPopover : Control
     private RectangleF GetSwatchBounds(int index) => new(20f + index * 44f, 192f, 26f, 26f);
     private Rectangle DefaultBtnBounds => new(16, 230, 108, 28);
     private Rectangle UpdateBtnBounds => new(132, 230, Width - 148, 28);
+    private Rectangle IncognitoBtnBounds => new(16, 266, Width - 32, 30);
 
     protected override void OnResize(EventArgs e)
     {
@@ -1057,11 +1060,13 @@ internal sealed class VeloShieldPopover : Control
         }
         bool defHov = DefaultBtnBounds.Contains(e.Location);
         bool updHov = UpdateBtnBounds.Contains(e.Location);
-        if (hov != _hoverSwatch || defHov != _hoverDefaultBtn || updHov != _hoverUpdateBtn)
+        bool incHov = IncognitoBtnBounds.Contains(e.Location);
+        if (hov != _hoverSwatch || defHov != _hoverDefaultBtn || updHov != _hoverUpdateBtn || incHov != _hoverIncognitoBtn)
         {
             _hoverSwatch = hov;
             _hoverDefaultBtn = defHov;
             _hoverUpdateBtn = updHov;
+            _hoverIncognitoBtn = incHov;
             Invalidate();
         }
         base.OnMouseMove(e);
@@ -1072,6 +1077,7 @@ internal sealed class VeloShieldPopover : Control
         _hoverSwatch = -1;
         _hoverDefaultBtn = false;
         _hoverUpdateBtn = false;
+        _hoverIncognitoBtn = false;
         Invalidate();
         base.OnMouseLeave(e);
     }
@@ -1089,6 +1095,12 @@ internal sealed class VeloShieldPopover : Control
         if (UpdateBtnBounds.Contains(e.Location))
         {
             UpdateActionRequested?.Invoke();
+            return;
+        }
+
+        if (IncognitoBtnBounds.Contains(e.Location))
+        {
+            IncognitoRequested?.Invoke();
             return;
         }
 
@@ -1196,6 +1208,7 @@ internal sealed class VeloShieldPopover : Control
         // Bottom Action Buttons
         VeloDownloadsPopover.DrawHeaderChip(g, DefaultBtnBounds, "Set Default", _hoverDefaultBtn, false);
         VeloDownloadsPopover.DrawHeaderChip(g, UpdateBtnBounds, UpdateStatusText, _hoverUpdateBtn, UpdateAvailable);
+        VeloDownloadsPopover.DrawHeaderChip(g, IncognitoBtnBounds, "Nueva Ventana Privada (Incógnito)", _hoverIncognitoBtn, false);
     }
 
     private static void DrawMetricCard(Graphics g, RectangleF bounds, string label, string value, SolidBrush valueBrush)
@@ -2503,6 +2516,12 @@ internal sealed class VeloWindow : Form
         _shieldPopover = new VeloShieldPopover();
         _shieldPopover.ThemeColorSelected += color => ApplyAndSaveThemeColor(color);
         _shieldPopover.SetDefaultBrowserRequested += () => OpenDefaultBrowserSettings();
+        _shieldPopover.IncognitoRequested += () =>
+        {
+            HideAllPopovers();
+            var incog = new VeloWindow(Stopwatch.StartNew(), "https://www.google.com/", isIncognito: true);
+            incog.Show();
+        };
         _shieldPopover.UpdateActionRequested += async () => await HandleUpdateActionAsync();
 
         _omniboxDropdown = new VeloOmniboxDropdown();
