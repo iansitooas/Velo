@@ -1704,8 +1704,15 @@ internal sealed class VeloPopupWindow : Form
         Load += (_, _) => NativeWin32.ApplyModernDarkFrame(Handle, rounded: true);
     }
 
-    public void AttachCoreEvents(CoreWebView2 core)
+    public void AttachCoreEvents(CoreWebView2 core, string? cleanUserAgent)
     {
+        if (!string.IsNullOrEmpty(cleanUserAgent))
+        {
+            core.Settings.UserAgent = cleanUserAgent;
+        }
+        core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+        try { core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark; } catch { }
+
         core.DocumentTitleChanged += (_, _) =>
         {
             if (!string.IsNullOrWhiteSpace(core.DocumentTitle))
@@ -2441,9 +2448,9 @@ internal sealed class VeloWindow : Form
         }
     }
 
-    private async Task CreateNewTabAsync(string initialUrl)
+    private async Task<VeloTab?> CreateNewTabAsync(string initialUrl, bool skipNavigate = false)
     {
-        if (_webViewEnv == null) return;
+        if (_webViewEnv == null) return null;
         HideAllPopovers();
 
         var webView = new WebView2
@@ -2472,7 +2479,11 @@ internal sealed class VeloWindow : Form
 
         webView.CoreWebView2!.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
         ConfigureCoreWebView2ForVelo(tab);
-        webView.CoreWebView2.Navigate(ResolveOmniboxInput(initialUrl));
+        if (!skipNavigate)
+        {
+            webView.CoreWebView2.Navigate(ResolveOmniboxInput(initialUrl));
+        }
+        return tab;
     }
 
     private void ConfigureCoreWebView2ForVelo(VeloTab tab)
@@ -2596,9 +2607,39 @@ internal sealed class VeloWindow : Form
             RefreshShieldPopoverStats();
         };
 
+        core.WindowCloseRequested += (_, _) =>
+        {
+            if (_tabs.Contains(tab) && _tabs.Count > 1)
+            {
+                CloseTab(tab);
+            }
+        };
+
         core.NewWindowRequested += async (_, e) =>
         {
-            if (!e.IsUserInitiated)
+            ReadOnlySpan<char> popupUrl = e.Uri.AsSpan();
+            ReadOnlySpan<char> popupHost = RustAdblockFfi.ExtractHostSpan(popupUrl);
+
+            // Allow async/fetch-delayed OAuth, payment, and same-site popups even if transient activation expired
+            bool isTrustedAuthOrCheckout =
+                e.Uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase) ||
+                (!popupHost.IsEmpty && (
+                    popupHost.Equals(tab.FirstPartyHost.AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("google.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("discord.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("github.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("microsoftonline.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("live.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("apple.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("mercadopago.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("mercadopago.com.ar".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("paypal.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupHost.EndsWith("stripe.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupUrl.Contains("oauth".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupUrl.Contains("login".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                    popupUrl.Contains("auth".AsSpan(), StringComparison.OrdinalIgnoreCase)));
+
+            if (!e.IsUserInitiated && !isTrustedAuthOrCheckout)
             {
                 e.Handled = true;
                 _blockedRequestsCount++;
@@ -2620,8 +2661,6 @@ internal sealed class VeloWindow : Form
                 return;
             }
 
-            ReadOnlySpan<char> popupUrl = e.Uri.AsSpan();
-            ReadOnlySpan<char> popupHost = RustAdblockFfi.ExtractHostSpan(popupUrl);
             if (!popupHost.IsEmpty && RustAdblockFfi.ShouldBlock(popupUrl, popupHost, tab.FirstPartyHost.AsSpan(), 0))
             {
                 e.Handled = true;
@@ -2630,30 +2669,41 @@ internal sealed class VeloWindow : Form
                 return;
             }
 
-            // Payment / OAuth / 3DS popups (sized dialogs) preserve `window.opener` & session
-            if (e.WindowFeatures.HasSize && _webViewEnv != null)
+            if (_webViewEnv == null)
             {
-                CoreWebView2Deferral deferral = e.GetDeferral();
                 e.Handled = true;
-                try
-                {
-                    int w = e.WindowFeatures.HasSize ? (int)e.WindowFeatures.Width : 520;
-                    int h = e.WindowFeatures.HasSize ? (int)e.WindowFeatures.Height : 680;
-                    var popup = new VeloPopupWindow(w, h, Icon);
-                    popup.Show(this);
-                    await popup.WebView.EnsureCoreWebView2Async(_webViewEnv);
-                    popup.AttachCoreEvents(popup.WebView.CoreWebView2);
-                    e.NewWindow = popup.WebView.CoreWebView2;
-                }
-                finally
-                {
-                    deferral.Complete();
-                }
                 return;
             }
 
+            // Always bind `e.NewWindow` via deferral (both for sized popup dialogs AND new tabs)
+            // so `window.opener` and OAuth/payment callbacks work 100% reliably.
+            CoreWebView2Deferral deferral = e.GetDeferral();
             e.Handled = true;
-            await CreateNewTabAsync(e.Uri);
+            try
+            {
+                if (e.WindowFeatures.HasSize)
+                {
+                    int w = (int)e.WindowFeatures.Width;
+                    int h = (int)e.WindowFeatures.Height;
+                    var popup = new VeloPopupWindow(w, h, Icon);
+                    popup.Show(this);
+                    await popup.WebView.EnsureCoreWebView2Async(_webViewEnv);
+                    popup.AttachCoreEvents(popup.WebView.CoreWebView2, _cleanChromeUserAgent);
+                    e.NewWindow = popup.WebView.CoreWebView2;
+                }
+                else
+                {
+                    VeloTab? newTab = await CreateNewTabAsync(e.Uri, skipNavigate: true);
+                    if (newTab?.View.CoreWebView2 != null)
+                    {
+                        e.NewWindow = newTab.View.CoreWebView2;
+                    }
+                }
+            }
+            finally
+            {
+                deferral.Complete();
+            }
         };
     }
 
