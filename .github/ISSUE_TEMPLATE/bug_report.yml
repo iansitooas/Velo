@@ -24,6 +24,7 @@ body:
       options:
         - Windows 11
         - Windows 10
+        - Linux (Ubuntu / Debian / Arch / Fedora)
         - Otro
     validations:
       required: true
