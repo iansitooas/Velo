@@ -1826,7 +1826,7 @@ internal sealed class VeloWindow : Form
     private VeloTab? _activeTab;
     private CoreWebView2Environment? _webViewEnv;
     private CoreWebView2WebResourceResponse? _cachedBlockedResponse;
-    private CoreWebView2WebResourceResponse? _cachedBlockedJsonResponse;
+    private static readonly byte[] BlockedJsonBytes = Encoding.UTF8.GetBytes("{}");
     private readonly Task<CoreWebView2Environment> _envBootTask;
 
     private long _blockedRequestsCount;
@@ -2428,11 +2428,6 @@ internal sealed class VeloWindow : Form
         {
             _webViewEnv = await _envBootTask;
             _cachedBlockedResponse = _webViewEnv.CreateWebResourceResponse(Stream.Null, 403, "BlockedByVeloShield", "");
-            _cachedBlockedJsonResponse = _webViewEnv.CreateWebResourceResponse(
-                new MemoryStream(Encoding.UTF8.GetBytes("{}")),
-                200,
-                "OK",
-                "Content-Type: application/json; charset=utf-8");
 
             await CreateNewTabAsync(_initialUrl);
 
@@ -2775,14 +2770,26 @@ internal sealed class VeloWindow : Form
         byte resourceType = ctx == CoreWebView2WebResourceContext.Document ? (byte)0 :
                             ctx == CoreWebView2WebResourceContext.Ping ? (byte)14 : (byte)6;
 
+        bool isApiCall = ctx == CoreWebView2WebResourceContext.XmlHttpRequest ||
+                         ctx == CoreWebView2WebResourceContext.Fetch;
+
+        // Never block first-party Fetch/XHR API calls (fixes trackers, dashboards & SPAs)
+        if (isApiCall && !string.IsNullOrEmpty(tab.FirstPartyHost))
+        {
+            ReadOnlySpan<char> fpSpan = tab.FirstPartyHost.AsSpan();
+            if (hostSpan.Equals(fpSpan, StringComparison.OrdinalIgnoreCase) ||
+                (hostSpan.Length > fpSpan.Length + 1 &&
+                 hostSpan[hostSpan.Length - fpSpan.Length - 1] == '.' &&
+                 hostSpan.EndsWith(fpSpan, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+        }
+
         if (RustAdblockFfi.ShouldBlock(urlSpan, hostSpan, tab.FirstPartyHost.AsSpan(), resourceType))
         {
-            // For Fetch/XHR requests, return a valid empty JSON `{}` so `response.json()` never
-            // throws "Unexpected end of JSON input" on any website.
-            bool isApiCall = ctx == CoreWebView2WebResourceContext.XmlHttpRequest ||
-                             ctx == CoreWebView2WebResourceContext.Fetch;
             args.Response = isApiCall
-                ? (_cachedBlockedJsonResponse ?? _webViewEnv!.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes("{}")), 200, "OK", "Content-Type: application/json"))
+                ? _webViewEnv!.CreateWebResourceResponse(new MemoryStream(BlockedJsonBytes), 200, "OK", "Content-Type: application/json; charset=utf-8")
                 : (_cachedBlockedResponse ?? _webViewEnv!.CreateWebResourceResponse(Stream.Null, 403, "BlockedByVeloShield", ""));
             _blockedRequestsCount++;
             return;
