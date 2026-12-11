@@ -37,11 +37,14 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq "main") { $ver = "1.0.0" }
           dotnet publish shell/Velo.csproj -c Release -r win-x64 --self-contained false -p:Version=$ver -o dist/Velo
           Compress-Archive -Path dist/Velo/* -DestinationPath Velo-win-x64.zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 Velo-win-x64.zip).Hash
+          "$hash  Velo-win-x64.zip" | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             Velo-win-x64.zip
+            SHA256SUMS.txt
             install_velo.ps1
           generate_release_notes: true

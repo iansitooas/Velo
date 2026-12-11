@@ -21,6 +21,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -754,6 +755,17 @@ internal sealed class VeloDownloadsPopover : Control
             VeloDownloadEntry entry = _entries[i];
             if (entry.State == CoreWebView2DownloadState.Completed && File.Exists(entry.ResultFilePath))
             {
+                string ext = Path.GetExtension(entry.ResultFilePath).ToLowerInvariant();
+                bool isExec = ext is ".exe" or ".msi" or ".bat" or ".cmd" or ".ps1" or ".vbs" or ".scr" or ".com";
+                if (isExec)
+                {
+                    var res = MessageBox.Show(
+                        $"¿Seguro que querés ejecutar el archivo descargado?\n\n{Path.GetFileName(entry.ResultFilePath)}",
+                        "Velo Security — Confirmar ejecución",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning);
+                    if (res != DialogResult.Yes) return;
+                }
                 try
                 {
                     Process.Start(new ProcessStartInfo(entry.ResultFilePath) { UseShellExecute = true });
@@ -2206,7 +2218,6 @@ internal sealed class VeloWindow : Form
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--dns-prefetch-disable",
         "--process-per-site",
-        "--disable-site-isolation-trials",
         "--renderer-process-limit=4",
         "--num-raster-threads=2",
         "--disk-cache-size=33554432",
@@ -2221,7 +2232,7 @@ internal sealed class VeloWindow : Form
         "--enable-direct-composition-video-overlays",
         "--js-flags=\"--maglev --sparkplug --turbofan --turbo-fast-api-calls --optimize-for-size --concurrent-recompilation --concurrent-marking --parallel-scavenge --lazy-feedback-allocation --wasm-tier-up --max-semi-space-size=8\"",
         "--enable-features=V8VmFuture,ThreadedPreloadScanner,PrecompileInlineScripts,OptimizeDataUrls,CanvasOopRasterization,CompositeBGColorAnimation,MainThreadCompositingPriority,BlinkHeapCompaction,PartitionAllocMemoryReclaimer,CompressParkableStrings,BackForwardCache,HttpCacheNoVarySearch,AvoidUnnecessaryBeforeUnloadCheckSync,AlignWakeUps,QuickIntensiveWakeUpThrottlingAfterLoading,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
-        "--disable-features=Prerender2,NoStatePrefetch,NetworkPrediction,SpeculativeServiceWorkerWarmUp,OmniboxTriggerForPrerender2,IsolateOrigins,site-per-process,AutofillServerCommunication,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,Translate,MediaRouter,CalculateNativeWinOcclusion,SafeBrowsing,ChromeLabs,SidePanelPinning,LensOverlay,SpareRendererForSitePerProcess,HeavyAdIntervention,PrivacySandboxSettings4,TopicsAPI,Fledge,AttributionReportingCrossAppWeb"
+        "--disable-features=Prerender2,NoStatePrefetch,NetworkPrediction,SpeculativeServiceWorkerWarmUp,OmniboxTriggerForPrerender2,AutofillServerCommunication,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,Translate,MediaRouter,CalculateNativeWinOcclusion,SafeBrowsing,ChromeLabs,SidePanelPinning,LensOverlay,SpareRendererForSitePerProcess,HeavyAdIntervention,PrivacySandboxSettings4,TopicsAPI,Fledge,AttributionReportingCrossAppWeb"
     });
 
     private static readonly HashSet<string> GoogleTrackingParams = new(StringComparer.OrdinalIgnoreCase)
@@ -2260,6 +2271,7 @@ internal sealed class VeloWindow : Form
     };
     private readonly List<string> _recentDomains = new();
     private readonly List<string> _bookmarks = new();
+    private readonly Dictionary<string, CoreWebView2PermissionState> _sitePermissions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Stack<string> _closedTabUrls = new();
     private readonly Panel _bookmarksBar = new() { Dock = DockStyle.Top, Height = 28, Visible = false, Padding = new Padding(10, 2, 10, 2) };
     private readonly bool _isIncognito;
@@ -2303,6 +2315,7 @@ internal sealed class VeloWindow : Form
         _envBootTask = CreateVeloEnvironmentAsync();
         InitializeAdblockScriptletPayload();
         LoadBookmarks();
+        LoadSitePermissions();
         LoadLastSessionIntoClosedStack();
 
         Text = _isIncognito ? "Velo Private" : "Velo";
@@ -3119,12 +3132,46 @@ internal sealed class VeloWindow : Form
         core.Settings.IsSwipeNavigationEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
 
-        // Allow clipboard image paste (Ctrl+V) for Gemini, Discord, WhatsApp, ChatGPT, etc.
+        // Interactive per-site permission prompt (Clipboard, Camera, Mic, Geolocation, Notifications, etc.)
         core.PermissionRequested += (_, e) =>
         {
-            if (e.PermissionKind == CoreWebView2PermissionKind.ClipboardRead)
+            string host = RustAdblockFfi.ExtractHostSpan(e.Uri.AsSpan()).ToString();
+            if (string.IsNullOrWhiteSpace(host)) host = tab.FirstPartyHost;
+            string permKey = $"{host}|{e.PermissionKind}";
+
+            if (_sitePermissions.TryGetValue(permKey, out CoreWebView2PermissionState savedState))
             {
-                e.State = CoreWebView2PermissionState.Allow;
+                e.State = savedState;
+                return;
+            }
+
+            string permLabel = e.PermissionKind switch
+            {
+                CoreWebView2PermissionKind.ClipboardRead => "leer el portapapeles",
+                CoreWebView2PermissionKind.Camera => "usar la cámara",
+                CoreWebView2PermissionKind.Microphone => "usar el micrófono",
+                CoreWebView2PermissionKind.Geolocation => "acceder a tu ubicación",
+                CoreWebView2PermissionKind.Notifications => "mostrar notificaciones",
+                CoreWebView2PermissionKind.FileReadWrite => "acceder a archivos locales",
+                _ => e.PermissionKind.ToString()
+            };
+
+            DialogResult answer = MessageBox.Show(
+                this,
+                $"El sitio '{host}' solicita permiso para {permLabel}.\n\n¿Permitir y recordar para este sitio?",
+                "Velo Security — Permiso solicitado",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+
+            CoreWebView2PermissionState decision = answer == DialogResult.Yes
+                ? CoreWebView2PermissionState.Allow
+                : CoreWebView2PermissionState.Deny;
+
+            e.State = decision;
+            if (!_isIncognito && !string.IsNullOrWhiteSpace(host))
+            {
+                _sitePermissions[permKey] = decision;
+                SaveSitePermissions();
             }
         };
 
@@ -3243,7 +3290,7 @@ internal sealed class VeloWindow : Form
             ReadOnlySpan<char> popupUrl = e.Uri.AsSpan();
             ReadOnlySpan<char> popupHost = RustAdblockFfi.ExtractHostSpan(popupUrl);
 
-            // Allow async/fetch-delayed OAuth, payment, and same-site popups even if transient activation expired
+            // Allow async/fetch-delayed OAuth, payment, and same-site popups strictly on trusted domains
             bool isTrustedAuthOrCheckout =
                 e.Uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase) ||
                 (!popupHost.IsEmpty && (
@@ -3257,10 +3304,7 @@ internal sealed class VeloWindow : Form
                     popupHost.EndsWith("mercadopago.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
                     popupHost.EndsWith("mercadopago.com.ar".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
                     popupHost.EndsWith("paypal.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-                    popupHost.EndsWith("stripe.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-                    popupUrl.Contains("oauth".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-                    popupUrl.Contains("login".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-                    popupUrl.Contains("auth".AsSpan(), StringComparison.OrdinalIgnoreCase)));
+                    popupHost.EndsWith("stripe.com".AsSpan(), StringComparison.OrdinalIgnoreCase)));
 
             if (!e.IsUserInitiated && !isTrustedAuthOrCheckout)
             {
@@ -3270,17 +3314,20 @@ internal sealed class VeloWindow : Form
                 return;
             }
 
-            // Pass native app protocols (steam://, discord://, mailto:) directly to Windows
+            // Pass native app protocols (steam://, discord://, mailto:) ONLY when user-initiated
             if (e.Uri.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) ||
                 e.Uri.StartsWith("discord://", StringComparison.OrdinalIgnoreCase) ||
                 e.Uri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
             {
                 e.Handled = true;
-                try
+                if (e.IsUserInitiated)
                 {
-                    Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true });
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true });
+                    }
+                    catch { }
                 }
-                catch { }
                 return;
             }
 
@@ -3651,6 +3698,7 @@ internal sealed class VeloWindow : Form
     }
 
     private string? _pendingUpdateZipUrl;
+    private string? _pendingUpdateShaUrl;
     private string? _pendingUpdateTag;
     private bool _isUpdating;
 
@@ -3677,23 +3725,33 @@ internal sealed class VeloWindow : Form
 
             if (lat > cur && root.TryGetProperty("assets", out JsonElement assets))
             {
+                string? foundZipUrl = null;
+                string? foundShaUrl = null;
                 foreach (JsonElement asset in assets.EnumerateArray())
                 {
                     string name = asset.GetProperty("name").GetString() ?? "";
+                    string dlUrl = asset.GetProperty("browser_download_url").GetString() ?? "";
+                    if (!dlUrl.StartsWith("https://github.com/iansitooas/Velo/releases/download/", StringComparison.OrdinalIgnoreCase))
+                        continue;
                     if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                    {
-                        _pendingUpdateZipUrl = asset.GetProperty("browser_download_url").GetString();
-                        _pendingUpdateTag = tag;
-                        _shieldPopover.UpdateAvailable = true;
-                        _shieldPopover.UpdateStatusText = $"Updating to {tag}...";
-                        _shieldBtn.HasActiveBadge = true;
-                        _shieldBtn.Invalidate();
-                        if (_shieldPopover.Visible) _shieldPopover.Invalidate();
+                        foundZipUrl = dlUrl;
+                    else if (name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                        foundShaUrl = dlUrl;
+                }
+                if (!string.IsNullOrEmpty(foundZipUrl))
+                {
+                    _pendingUpdateZipUrl = foundZipUrl;
+                    _pendingUpdateShaUrl = foundShaUrl;
+                    _pendingUpdateTag = tag;
+                    _shieldPopover.UpdateAvailable = true;
+                    _shieldPopover.UpdateStatusText = $"Updating to {tag}...";
+                    _shieldBtn.HasActiveBadge = true;
+                    _shieldBtn.Invalidate();
+                    if (_shieldPopover.Visible) _shieldPopover.Invalidate();
 
-                        // Automatically download, install & restart into the new version
-                        await HandleUpdateActionAsync();
-                        return;
-                    }
+                    // Automatically download, verify SHA-256, install & restart
+                    await HandleUpdateActionAsync();
+                    return;
                 }
             }
 
@@ -3735,7 +3793,20 @@ internal sealed class VeloWindow : Form
             using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) })
             {
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("Velo-Browser-Updater/1.0");
+                if (!_pendingUpdateZipUrl.StartsWith("https://github.com/iansitooas/Velo/releases/download/", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Untrusted update origin.");
+
                 byte[] data = await http.GetByteArrayAsync(_pendingUpdateZipUrl);
+
+                // Verify SHA-256 integrity if SHA256SUMS.txt is published in the release
+                if (!string.IsNullOrEmpty(_pendingUpdateShaUrl))
+                {
+                    string shaText = await http.GetStringAsync(_pendingUpdateShaUrl);
+                    string actualHash = Convert.ToHexString(SHA256.HashData(data));
+                    if (!shaText.Contains(actualHash, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("SHA-256 verification failed.");
+                }
+
                 await File.WriteAllBytesAsync(zipPath, data);
             }
 
@@ -3846,6 +3917,38 @@ internal sealed class VeloWindow : Form
         }
         catch { }
         RebuildBookmarksBar();
+    }
+
+    private static string PermissionsFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "VeloBrowser", "permissions.txt");
+
+    private void LoadSitePermissions()
+    {
+        try
+        {
+            if (!File.Exists(PermissionsFilePath)) return;
+            foreach (string line in File.ReadAllLines(PermissionsFilePath))
+            {
+                string[] parts = line.Split('|');
+                if (parts.Length == 3 && Enum.TryParse(parts[2], out CoreWebView2PermissionState st))
+                {
+                    _sitePermissions[$"{parts[0]}|{parts[1]}"] = st;
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void SaveSitePermissions()
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(PermissionsFilePath);
+            if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllLines(PermissionsFilePath, _sitePermissions.Select(kv => $"{kv.Key}|{kv.Value}"));
+        }
+        catch { }
     }
 
     private static string LastSessionFilePath => Path.Combine(
