@@ -890,7 +890,7 @@ internal sealed class VeloDownloadsPopover : Control
     }
 }
 
-// Floating rounded Shield Stats & Theme Color Customizer Popover
+// Modern 2x2 Metric Grid Shield Popover & Theme Customizer
 internal sealed class VeloShieldPopover : Control
 {
     private static readonly Color[] PresetColors =
@@ -902,6 +902,10 @@ internal sealed class VeloShieldPopover : Control
         Color.FromArgb(38, 16, 24),   // Dark Crimson
     };
 
+    private static readonly Font FontTinyLabel = new("Segoe UI Semibold", 7.2f, FontStyle.Bold);
+    private static readonly Font FontBigValue = new("Segoe UI Semibold", 12.5f, FontStyle.Bold);
+    private static readonly Font FontBadge = new("Segoe UI Semibold", 7.5f, FontStyle.Bold);
+
     private GraphicsPath? _cachedCard;
     private int _hoverSwatch = -1;
     private bool _hoverDefaultBtn;
@@ -911,6 +915,7 @@ internal sealed class VeloShieldPopover : Control
     public int FrozenTabsCount { get; set; }
     public long ShellRamMb { get; set; }
     public long BootMs { get; set; }
+    public string AppVersionText { get; set; } = "v1.0.11";
     public string UpdateStatusText { get; set; } = "Check Updates";
     public bool UpdateAvailable { get; set; }
     public Color ActiveThemeColor { get; set; } = PresetColors[0];
@@ -921,7 +926,7 @@ internal sealed class VeloShieldPopover : Control
 
     public VeloShieldPopover()
     {
-        Size = new Size(264, 238);
+        Size = new Size(296, 274);
         Visible = false;
         Cursor = Cursors.Hand;
         SetStyle(ControlStyles.AllPaintingInWmPaint |
@@ -931,20 +936,26 @@ internal sealed class VeloShieldPopover : Control
         BackColor = Color.FromArgb(13, 15, 21);
     }
 
-    private RectangleF GetSwatchBounds(int index) => new(16f + index * 38f, 166f, 26f, 26f);
-    private Rectangle DefaultBtnBounds => new(14, 202, 96, 26);
-    private Rectangle UpdateBtnBounds => new(116, 202, Width - 130, 26);
+    private RectangleF GetSwatchBounds(int index) => new(20f + index * 44f, 192f, 26f, 26f);
+    private Rectangle DefaultBtnBounds => new(16, 230, 108, 28);
+    private Rectangle UpdateBtnBounds => new(132, 230, Width - 148, 28);
 
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
         _cachedCard?.Dispose();
         _cachedCard = null;
+        Region?.Dispose();
+        Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _cachedCard?.Dispose();
+        if (disposing)
+        {
+            _cachedCard?.Dispose();
+            Region?.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -1005,7 +1016,6 @@ internal sealed class VeloShieldPopover : Control
             }
         }
 
-        // 6th swatch: Custom Color Picker
         if (GetSwatchBounds(5).Contains(e.Location))
         {
             using var dlg = new ColorDialog
@@ -1029,38 +1039,51 @@ internal sealed class VeloShieldPopover : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
-        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 14f));
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 16f);
+        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
         g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
 
-        float sx = 22f;
-        float sy = 24f;
+        // Header: Shield Emblem + Title + Version Pill
+        float sx = 24f;
+        float sy = 25f;
+        using (var shieldGlow = new SolidBrush(Color.FromArgb(24, 110, 231, 183)))
+        {
+            g.FillEllipse(shieldGlow, sx - 12f, sy - 12f, 24f, 24f);
+        }
         g.DrawPolygon(UiPalette.PenShieldEmerald, new[]
         {
-            new PointF(sx, sy - 6f),
-            new PointF(sx + 5.2f, sy - 3.8f),
-            new PointF(sx + 4.2f, sy + 2.4f),
-            new PointF(sx, sy + 6.2f),
-            new PointF(sx - 4.2f, sy + 2.4f),
-            new PointF(sx - 5.2f, sy - 3.8f)
+            new PointF(sx, sy - 6.5f),
+            new PointF(sx + 5.6f, sy - 4.0f),
+            new PointF(sx + 4.5f, sy + 2.5f),
+            new PointF(sx, sy + 6.5f),
+            new PointF(sx - 4.5f, sy + 2.5f),
+            new PointF(sx - 5.6f, sy - 4.0f)
         });
 
-        g.DrawString("Velo Shield · AVX2 Engine", UiPalette.FontTitleBold, UiPalette.BrushTextPrimary, new RectangleF(34, 11, Width - 48, 24), UiPalette.FormatLeftEllipsis);
-        g.DrawLine(UiPalette.PenDivider, 14, 42, Width - 14, 42);
+        g.DrawString("Velo Shield", UiPalette.FontTitleBold, UiPalette.BrushTextPrimary, new RectangleF(42, 13, 140, 24), UiPalette.FormatLeftEllipsis);
 
-        DrawStatRow(g, 48, "Ads & Trackers Blocked", $"{BlockedCount}", UiPalette.BrushTextEmerald);
-        DrawStatRow(g, 72, "Frozen Tabs (30s idle)", $"* {FrozenTabsCount}", UiPalette.BrushTextSky);
-        DrawStatRow(g, 96, "Shell RAM Footprint", $"{ShellRamMb} MB", UiPalette.BrushTextPrimary);
-        DrawStatRow(g, 120, "Cold Startup Time", $"{BootMs} ms", UiPalette.BrushTextIndigo);
+        var verPill = new RectangleF(Width - 68f, 15f, 52f, 20f);
+        using (GraphicsPath vp = UiGeometry.CreateRoundedRect(verPill, 10f))
+        {
+            g.FillPath(UiPalette.BrushRowIdle, vp);
+            g.DrawPath(UiPalette.PenDivider, vp);
+        }
+        g.DrawString(AppVersionText, FontBadge, UiPalette.BrushTextEmerald, verPill, UiPalette.FormatCenter);
 
-        g.DrawLine(UiPalette.PenDivider, 14, 148, Width - 14, 148);
-        g.DrawString("Theme Color", UiPalette.FontSub, UiPalette.BrushTextSubtle, new RectangleF(14, 149, 120, 16), UiPalette.FormatLeftEllipsis);
+        // 2x2 Metric Grid Cards
+        DrawMetricCard(g, new RectangleF(16, 48, 128, 52), "BLOCKED", $"{BlockedCount}", UiPalette.BrushTextEmerald);
+        DrawMetricCard(g, new RectangleF(152, 48, 128, 52), "FROZEN (30S)", $"{FrozenTabsCount}", UiPalette.BrushTextSky);
+        DrawMetricCard(g, new RectangleF(16, 108, 128, 52), "SHELL RAM", $"{ShellRamMb} MB", UiPalette.BrushTextPrimary);
+        DrawMetricCard(g, new RectangleF(152, 108, 128, 52), "STARTUP", $"{BootMs} ms", UiPalette.BrushTextIndigo);
+
+        // Appearance / Theme Swatches
+        g.DrawString("APPEARANCE", FontTinyLabel, UiPalette.BrushTextSubtle, new RectangleF(16, 170, 120, 16), UiPalette.FormatLeftEllipsis);
 
         for (int i = 0; i < PresetColors.Length; i++)
         {
             RectangleF sw = GetSwatchBounds(i);
-            using var b = new SolidBrush(UiPalette.Blend(PresetColors[i], Color.White, 0.16f));
+            using var b = new SolidBrush(UiPalette.Blend(PresetColors[i], Color.White, 0.20f));
             g.FillEllipse(b, sw);
 
             bool selected = ActiveThemeColor.ToArgb() == PresetColors[i].ToArgb();
@@ -1085,25 +1108,19 @@ internal sealed class VeloShieldPopover : Control
             g.DrawEllipse(cp, customSw);
         }
 
-        VeloDownloadsPopover.DrawHeaderChip(
-            g,
-            DefaultBtnBounds,
-            "Set Default",
-            _hoverDefaultBtn,
-            false);
-
-        VeloDownloadsPopover.DrawHeaderChip(
-            g,
-            UpdateBtnBounds,
-            UpdateStatusText,
-            _hoverUpdateBtn,
-            UpdateAvailable);
+        // Bottom Action Buttons
+        VeloDownloadsPopover.DrawHeaderChip(g, DefaultBtnBounds, "Set Default", _hoverDefaultBtn, false);
+        VeloDownloadsPopover.DrawHeaderChip(g, UpdateBtnBounds, UpdateStatusText, _hoverUpdateBtn, UpdateAvailable);
     }
 
-    private void DrawStatRow(Graphics g, int y, string label, string value, SolidBrush valueBrush)
+    private static void DrawMetricCard(Graphics g, RectangleF bounds, string label, string value, SolidBrush valueBrush)
     {
-        g.DrawString(label, UiPalette.FontRowRegular, UiPalette.BrushTextMuted, new RectangleF(14, y, Width - 90, 20), UiPalette.FormatLeftEllipsis);
-        g.DrawString(value, UiPalette.FontRowBold, valueBrush, new RectangleF(Width - 96, y, 82, 20), UiPalette.FormatRight);
+        using GraphicsPath card = UiGeometry.CreateRoundedRect(bounds, 10f);
+        g.FillPath(UiPalette.BrushRowIdle, card);
+        g.DrawPath(UiPalette.PenDivider, card);
+
+        g.DrawString(label, FontTinyLabel, UiPalette.BrushTextSubtle, new RectangleF(bounds.X + 10, bounds.Y + 7, bounds.Width - 20, 14), UiPalette.FormatLeftEllipsis);
+        g.DrawString(value, FontBigValue, valueBrush, new RectangleF(bounds.X + 10, bounds.Y + 22, bounds.Width - 20, 24), UiPalette.FormatLeftEllipsis);
     }
 }
 
@@ -2080,6 +2097,8 @@ internal sealed class VeloWindow : Form
             Padding = new Padding(10, 6, 138, 4)
         };
         _headerBar.MouseDown += Header_MouseDown;
+        _headerBar.MouseMove += Header_MouseMove;
+        _headerBar.MouseUp += Header_MouseUp;
 
         _tabStrip = new FlowLayoutPanel
         {
@@ -2090,6 +2109,8 @@ internal sealed class VeloWindow : Form
             BackColor = Color.Transparent
         };
         _tabStrip.MouseDown += Header_MouseDown;
+        _tabStrip.MouseMove += Header_MouseMove;
+        _tabStrip.MouseUp += Header_MouseUp;
 
         _newTabBtn = new VectorIconButton(VectorIconKind.Plus, 32, 32)
         {
@@ -2133,6 +2154,8 @@ internal sealed class VeloWindow : Form
             Padding = new Padding(10, 6, 10, 6)
         };
         _toolbarPanel.MouseDown += Header_MouseDown;
+        _toolbarPanel.MouseMove += Header_MouseMove;
+        _toolbarPanel.MouseUp += Header_MouseUp;
 
         _backBtn = new VectorIconButton(VectorIconKind.Back, 34, 34)
         {
@@ -2404,6 +2427,7 @@ internal sealed class VeloWindow : Form
 
     private void RefreshShieldPopoverStats()
     {
+        _shieldPopover.AppVersionText = $"v{CurrentAppVersion.Major}.{CurrentAppVersion.Minor}.{Math.Max(0, CurrentAppVersion.Build)}";
         _shieldPopover.BlockedCount = _blockedRequestsCount;
         _shieldPopover.FrozenTabsCount = _tabs.Count(t => t.IsFrozen);
         _shieldPopover.ShellRamMb = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024);
@@ -2480,6 +2504,9 @@ internal sealed class VeloWindow : Form
         }
     }
 
+    private bool _isPotentialDrag;
+    private Point _dragStartScreenPoint;
+
     private void Header_MouseDown(object? sender, MouseEventArgs e)
     {
         HideAllPopovers();
@@ -2500,15 +2527,50 @@ internal sealed class VeloWindow : Form
 
         if (e.Button == MouseButtons.Left && e.Clicks == 2)
         {
+            _isPotentialDrag = false;
             ToggleCustomMaximize();
             return;
         }
 
-        if (e.Button == MouseButtons.Left && !_isCustomMaximized)
+        if (e.Button == MouseButtons.Left)
         {
+            if (!_isCustomMaximized)
+            {
+                NativeWin32.ReleaseCapture();
+                NativeWin32.SendMessage(Handle, NativeWin32.WM_NCLBUTTONDOWN, NativeWin32.HT_CAPTION, 0);
+            }
+            else
+            {
+                _isPotentialDrag = true;
+                _dragStartScreenPoint = Cursor.Position;
+            }
+        }
+    }
+
+    private void Header_MouseMove(object? sender, MouseEventArgs e)
+    {
+        if (!_isPotentialDrag || e.Button != MouseButtons.Left) return;
+
+        Point cur = Cursor.Position;
+        if (Math.Abs(cur.X - _dragStartScreenPoint.X) > 5 || Math.Abs(cur.Y - _dragStartScreenPoint.Y) > 5)
+        {
+            _isPotentialDrag = false;
+            if (_isCustomMaximized)
+            {
+                Rectangle work = Screen.FromHandle(Handle).WorkingArea;
+                double ratio = work.Width > 0 ? (double)cur.X / work.Width : 0.5;
+                ToggleCustomMaximize();
+                Left = cur.X - (int)(Width * ratio);
+                Top = Math.Max(work.Top, cur.Y - 18);
+            }
             NativeWin32.ReleaseCapture();
             NativeWin32.SendMessage(Handle, NativeWin32.WM_NCLBUTTONDOWN, NativeWin32.HT_CAPTION, 0);
         }
+    }
+
+    private void Header_MouseUp(object? sender, MouseEventArgs e)
+    {
+        _isPotentialDrag = false;
     }
 
     private void ToggleCustomMaximize()
