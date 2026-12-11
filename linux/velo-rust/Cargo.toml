@@ -1,0 +1,22 @@
+[package]
+name = "velo"
+version = "1.0.15"
+edition = "2021"
+description = "Velo Browser - Ultra-Optimized Native Rust Linux Shell (GTK3 + WebKit2GTK + velo_adblock_rs)"
+
+[dependencies]
+gtk = "0.18"
+gdk = "0.18"
+glib = "0.18"
+pango = "0.18"
+webkit2gtk = { version = "2.0", features = ["v2_38"] }
+velo_adblock_rs = { path = "../../velo/components/adblock" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
