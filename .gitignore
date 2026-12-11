@@ -6,3 +6,9 @@ velo/components/adblock/target/
 *.tmp
 *.user
 .vs/
+
+# Local / private dev scripts & media
+promo/
+launch_steam_lite.bat
+run_velo.bat
+publish_update.ps1

@@ -542,6 +542,7 @@ static BLOCKED_URL_PATTERNS_LOWER: &[&[u8]] = &[
     b"/tracking.js",
     b"/video_ads",
     b"/visit_track",
+    b"/widget/callout",
     b"/youtubei/v1/player/ad_break",
     b"&ad_type=",
     b"&adformat=",
@@ -625,7 +626,13 @@ static UBLOCK_ENGINE_SCRIPTLET: &str = r##"(() => {
         div[id*="cookie-banner" i],
         div[id*="cookie-consent" i],
         div[class*="cookie-banner" i],
-        div[class*="cookie-consent" i]
+        div[class*="cookie-consent" i],
+        iframe[name="callout"],
+        iframe[src*="ogs.google.com/widget/callout"],
+        div[role="dialog"][aria-label*="Chrome" i],
+        div[aria-label*="Elige Chrome" i],
+        div[aria-label*="Switch to Chrome" i],
+        c-wiz[data-ogpc]
         { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important; overflow: hidden !important; pointer-events: none !important; }
     `;
 
