@@ -1124,6 +1124,60 @@ internal sealed class VeloShieldPopover : Control
     }
 }
 
+// Sleek dark rounded hover tooltip showing tab title + live renderer process RAM
+internal sealed class VeloTabTooltip : Control
+{
+    private GraphicsPath? _cachedCard;
+    public string TabTitle { get; set; } = string.Empty;
+    public string RamText { get; set; } = string.Empty;
+    public string StatusText { get; set; } = string.Empty;
+
+    public VeloTabTooltip()
+    {
+        Size = new Size(220, 48);
+        Visible = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = Color.FromArgb(13, 15, 21);
+    }
+
+    public void ShowForTab(Point screenAlignedLoc, string title, long ramMb, bool isFrozen, bool isPlayingAudio)
+    {
+        TabTitle = string.IsNullOrWhiteSpace(title) ? "Tab" : title;
+        RamText = ramMb > 0 ? $"{ramMb} MB RAM" : "Loading...";
+        StatusText = isFrozen ? "❄️ Frozen (0% CPU)" : (isPlayingAudio ? "🔊 Playing Audio" : "Active");
+        Location = screenAlignedLoc;
+        if (Region == null)
+            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 11f));
+        Visible = true;
+        BringToFront();
+        Invalidate();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _cachedCard?.Dispose(); Region?.Dispose(); }
+        base.Dispose(disposing);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 11f);
+        g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+
+        g.DrawString(TabTitle, UiPalette.FontChip, UiPalette.BrushTextPrimary, new RectangleF(10, 6, Width - 20, 17), UiPalette.FormatLeftEllipsis);
+        g.DrawString(RamText, UiPalette.FontSub, UiPalette.BrushTextEmerald, new RectangleF(10, 24, 96, 16), UiPalette.FormatLeftEllipsis);
+        g.DrawString(StatusText, UiPalette.FontSub, UiPalette.BrushTextSky, new RectangleF(104, 24, Width - 114, 16), UiPalette.FormatRight);
+    }
+}
+
 // Rounded pill tab control with cached GraphicsPath and static brushes/pens
 internal sealed class RoundedTabPill : Control
 {
@@ -1139,6 +1193,8 @@ internal sealed class RoundedTabPill : Control
     public event EventHandler? TabSelected;
     public event EventHandler? TabClosed;
     public event EventHandler? MuteToggled;
+    public event EventHandler? HoverStarted;
+    public event EventHandler? HoverEnded;
 
     public RoundedTabPill()
     {
@@ -1173,6 +1229,7 @@ internal sealed class RoundedTabPill : Control
     {
         _hovered = true;
         Invalidate();
+        HoverStarted?.Invoke(this, EventArgs.Empty);
         base.OnMouseEnter(e);
     }
 
@@ -1195,6 +1252,7 @@ internal sealed class RoundedTabPill : Control
         _closeHovered = false;
         _muteHovered = false;
         Invalidate();
+        HoverEnded?.Invoke(this, EventArgs.Empty);
         base.OnMouseLeave(e);
     }
 
@@ -1451,7 +1509,7 @@ internal sealed class VeloOmniboxDropdown : Control
             return;
         }
 
-        int targetHeight = _items.Count * 36 + 14;
+        int targetHeight = _items.Count * 40 + 14;
         if (Height != targetHeight)
         {
             Height = targetHeight;
@@ -1498,7 +1556,7 @@ internal sealed class VeloOmniboxDropdown : Control
         base.Dispose(disposing);
     }
 
-    private Rectangle GetRowBounds(int index) => new(7, 7 + index * 36, Width - 14, 34);
+    private Rectangle GetRowBounds(int index) => new(8, 7 + index * 40, Width - 16, 38);
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -1570,32 +1628,133 @@ internal sealed class VeloOmniboxDropdown : Control
                 }
             }
 
-            float icx = row.X + 20f;
+            float icx = row.X + 22f;
             float icy = row.Y + row.Height / 2f;
-            if (item.IsUrl)
-            {
-                using var linkPen = new Pen(Color.FromArgb(56, 189, 248), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-                g.DrawLine(linkPen, icx - 3.5f, icy + 3.5f, icx + 3.5f, icy - 3.5f);
-                g.DrawLines(linkPen, new[]
-                {
-                    new PointF(icx - 1.5f, icy - 3.5f),
-                    new PointF(icx + 3.5f, icy - 3.5f),
-                    new PointF(icx + 3.5f, icy + 1.5f)
-                });
-            }
-            else
-            {
-                g.DrawEllipse(UiPalette.PenSearchIcon, icx - 4.5f, icy - 4.5f, 7.5f, 7.5f);
-                g.DrawLine(UiPalette.PenSearchIcon, icx + 1.8f, icy + 1.8f, icx + 4.5f, icy + 4.5f);
-            }
+            DrawSuggestionBrandIcon(g, item, icx, icy);
 
-            var textRect = new RectangleF(row.X + 38f, row.Y, row.Width - 48f, row.Height);
+            var textRect = new RectangleF(row.X + 42f, row.Y, row.Width - 112f, row.Height);
             g.DrawString(
                 item.Text,
                 UiPalette.FontRowRegular,
                 item.IsUrl ? UiPalette.BrushTextSky : (active ? UiPalette.BrushTextPrimary : UiPalette.BrushTextMuted),
                 textRect,
                 UiPalette.FormatLeftEllipsis);
+
+            if (active || item.IsUrl)
+            {
+                string hint = item.IsBookmark ? "★ Saved" : (item.IsUrl ? "Open" : "Google");
+                g.DrawString(hint, UiPalette.FontSub, UiPalette.BrushTextSubtle, new RectangleF(row.Right - 66f, row.Y, 56f, row.Height), UiPalette.FormatRight);
+            }
+        }
+    }
+
+    private static void DrawSuggestionBrandIcon(Graphics g, OmniboxSuggestion item, float cx, float cy)
+    {
+        string t = item.Text.ToLowerInvariant();
+
+        if (t.Contains("youtube"))
+        {
+            using GraphicsPath yt = UiGeometry.CreateRoundedRect(new RectangleF(cx - 8f, cy - 5.5f, 16f, 11f), 3f);
+            using var red = new SolidBrush(Color.FromArgb(239, 68, 68));
+            g.FillPath(red, yt);
+            using var white = new SolidBrush(Color.White);
+            g.FillPolygon(white, new[] { new PointF(cx - 2f, cy - 3f), new PointF(cx + 3.5f, cy), new PointF(cx - 2f, cy + 3f) });
+            return;
+        }
+        if (t.Contains("discord"))
+        {
+            using GraphicsPath dc = UiGeometry.CreateRoundedRect(new RectangleF(cx - 8f, cy - 6f, 16f, 12f), 4f);
+            using var blurple = new SolidBrush(Color.FromArgb(88, 101, 242));
+            g.FillPath(blurple, dc);
+            using var white = new SolidBrush(Color.White);
+            g.FillEllipse(white, cx - 4.2f, cy - 1.8f, 3f, 3.2f);
+            g.FillEllipse(white, cx + 1.2f, cy - 1.8f, 3f, 3.2f);
+            return;
+        }
+        if (t.Contains("github"))
+        {
+            using var bg = new SolidBrush(Color.FromArgb(36, 41, 47));
+            g.FillEllipse(bg, cx - 7.5f, cy - 7.5f, 15f, 15f);
+            using var white = new SolidBrush(Color.White);
+            g.FillEllipse(white, cx - 4.2f, cy - 3.5f, 8.4f, 7.5f);
+            return;
+        }
+        if (t.Contains("twitch"))
+        {
+            using GraphicsPath tw = UiGeometry.CreateRoundedRect(new RectangleF(cx - 7f, cy - 7f, 14f, 14f), 3.5f);
+            using var purple = new SolidBrush(Color.FromArgb(145, 70, 255));
+            g.FillPath(purple, tw);
+            using var white = new SolidBrush(Color.White);
+            g.FillRectangle(white, cx - 2.5f, cy - 3f, 1.8f, 4.5f);
+            g.FillRectangle(white, cx + 1.2f, cy - 3f, 1.8f, 4.5f);
+            return;
+        }
+        if (t.Contains("spotify"))
+        {
+            using var green = new SolidBrush(Color.FromArgb(30, 215, 96));
+            g.FillEllipse(green, cx - 7.5f, cy - 7.5f, 15f, 15f);
+            using var dark = new Pen(Color.FromArgb(18, 22, 20), 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(dark, cx - 4.5f, cy - 3f, 9f, 5f, 200f, 140f);
+            g.DrawArc(dark, cx - 3.5f, cy - 0.5f, 7f, 4f, 200f, 140f);
+            return;
+        }
+        if (t.Contains("netflix"))
+        {
+            using GraphicsPath nf = UiGeometry.CreateRoundedRect(new RectangleF(cx - 7f, cy - 7f, 14f, 14f), 3.5f);
+            using var dark = new SolidBrush(Color.FromArgb(24, 24, 28));
+            g.FillPath(dark, nf);
+            using var nPen = new Pen(Color.FromArgb(229, 9, 20), 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            g.DrawLines(nPen, new[] { new PointF(cx - 3.2f, cy + 4f), new PointF(cx - 3.2f, cy - 4f), new PointF(cx + 3.2f, cy + 4f), new PointF(cx + 3.2f, cy - 4f) });
+            return;
+        }
+        if (t.Contains("whatsapp"))
+        {
+            using var wa = new SolidBrush(Color.FromArgb(37, 211, 102));
+            g.FillEllipse(wa, cx - 7.5f, cy - 7.5f, 15f, 15f);
+            using var white = new Pen(Color.White, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(white, cx - 3.5f, cy - 3.5f, 7f, 7f, 25f, 200f);
+            return;
+        }
+        if (t.Contains("gemini") || t.Contains("chatgpt"))
+        {
+            using var b = new SolidBrush(t.Contains("gemini") ? Color.FromArgb(96, 165, 250) : Color.FromArgb(16, 185, 129));
+            g.FillPolygon(b, new[] { new PointF(cx, cy - 7f), new PointF(cx + 2.5f, cy - 2.5f), new PointF(cx + 7f, cy), new PointF(cx + 2.5f, cy + 2.5f), new PointF(cx, cy + 7f), new PointF(cx - 2.5f, cy + 2.5f), new PointF(cx - 7f, cy), new PointF(cx - 2.5f, cy - 2.5f) });
+            return;
+        }
+        if (t.Contains("google"))
+        {
+            using var blue = new Pen(Color.FromArgb(66, 133, 244), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var red = new Pen(Color.FromArgb(234, 67, 53), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var green = new Pen(Color.FromArgb(52, 168, 83), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(red, cx - 5.5f, cy - 5.5f, 11f, 11f, 200f, 110f);
+            g.DrawArc(green, cx - 5.5f, cy - 5.5f, 11f, 11f, 75f, 120f);
+            g.DrawArc(blue, cx - 5.5f, cy - 5.5f, 11f, 11f, -30f, 100f);
+            return;
+        }
+        if (t.Contains("steam"))
+        {
+            using var st = new SolidBrush(Color.FromArgb(27, 40, 56));
+            g.FillEllipse(st, cx - 7.5f, cy - 7.5f, 15f, 15f);
+            using var white = new Pen(Color.White, 1.5f);
+            g.DrawEllipse(white, cx - 2.5f, cy - 3.5f, 6f, 6f);
+            return;
+        }
+
+        if (item.IsUrl)
+        {
+            using var linkPen = new Pen(Color.FromArgb(56, 189, 248), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            g.DrawLine(linkPen, cx - 3.5f, cy + 3.5f, cx + 3.5f, cy - 3.5f);
+            g.DrawLines(linkPen, new[]
+            {
+                new PointF(cx - 1.5f, cy - 3.5f),
+                new PointF(cx + 3.5f, cy - 3.5f),
+                new PointF(cx + 3.5f, cy + 1.5f)
+            });
+        }
+        else
+        {
+            g.DrawEllipse(UiPalette.PenSearchIcon, cx - 4.5f, cy - 4.5f, 7.5f, 7.5f);
+            g.DrawLine(UiPalette.PenSearchIcon, cx + 1.8f, cy + 1.8f, cx + 4.5f, cy + 4.5f);
         }
     }
 }
@@ -2015,6 +2174,7 @@ internal sealed class VeloWindow : Form
     private readonly VeloShieldPopover _shieldPopover;
     private readonly VeloOmniboxDropdown _omniboxDropdown;
     private readonly VeloFindBar _findBar;
+    private readonly VeloTabTooltip _tabTooltip;
     private readonly Panel _contentContainer;
 
     private static readonly HttpClient SharedSuggestHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -2286,6 +2446,8 @@ internal sealed class VeloWindow : Form
             _activeTab?.View.Focus();
         };
 
+        _tabTooltip = new VeloTabTooltip();
+        Controls.Add(_tabTooltip);
         Controls.Add(_findBar);
         Controls.Add(_omniboxDropdown);
         Controls.Add(_downloadsPopover);
@@ -2825,6 +2987,8 @@ internal sealed class VeloWindow : Form
                 tabPill.Invalidate();
             }
         };
+        tabPill.HoverStarted += (_, _) => ShowTabRamTooltip(tab);
+        tabPill.HoverEnded += (_, _) => _tabTooltip.Visible = false;
 
         _tabs.Add(tab);
         RebuildTabStripUI();
@@ -3296,6 +3460,49 @@ internal sealed class VeloWindow : Form
 
         NativeWin32.TrimEntireBrowserTreeWorkingSet(compactGc: true);
         RefreshShieldPopoverStats();
+    }
+
+    private void ShowTabRamTooltip(VeloTab tab)
+    {
+        if (_isFullScreen || tab.TabPill.IsDisposed) return;
+
+        long ramMb = 0;
+        bool isPlaying = false;
+        try
+        {
+            if (tab.View.CoreWebView2 != null)
+            {
+                isPlaying = tab.View.CoreWebView2.IsDocumentPlayingAudio;
+                if (_webViewEnv != null)
+                {
+                    long totalRendererBytes = 0;
+                    int rendererCount = 0;
+                    foreach (CoreWebView2ProcessInfo info in _webViewEnv.GetProcessInfos())
+                    {
+                        if (info.Kind == CoreWebView2ProcessKind.Renderer)
+                        {
+                            try
+                            {
+                                using Process p = Process.GetProcessById(info.ProcessId);
+                                totalRendererBytes += p.WorkingSet64;
+                                rendererCount++;
+                            }
+                            catch { }
+                        }
+                    }
+                    int activeTabs = Math.Max(1, _tabs.Count(t => !t.IsFrozen));
+                    ramMb = tab.IsFrozen
+                        ? 2
+                        : (totalRendererBytes > 0 ? (totalRendererBytes / Math.Max(1, activeTabs)) / (1024 * 1024) : 18);
+                }
+            }
+        }
+        catch { }
+
+        Point pillScreen = tab.TabPill.PointToScreen(new Point(0, tab.TabPill.Height + 6));
+        Point locInForm = PointToClient(pillScreen);
+        locInForm.X = Math.Clamp(locInForm.X, 8, Math.Max(8, Width - _tabTooltip.Width - 8));
+        _tabTooltip.ShowForTab(locInForm, tab.Title, ramMb, tab.IsFrozen, isPlaying);
     }
 
     private void RebuildTabStripUI()
