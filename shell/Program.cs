@@ -551,9 +551,10 @@ internal sealed class VeloDownloadEntry
     public CoreWebView2DownloadOperation? Operation { get; set; }
 }
 
-// Floating rounded Downloads Manager popover with 30 FPS progress throttling
+// Modern Floating Rounded Downloads Manager Popover (30 FPS throttled + Double-Click to launch)
 internal sealed class VeloDownloadsPopover : Control
 {
+    private static readonly Font FontExtBadge = new("Segoe UI Semibold", 6.8f, FontStyle.Bold);
     private readonly List<VeloDownloadEntry> _entries = new();
     private GraphicsPath? _cachedCard;
     private int _hoveredIndex = -1;
@@ -565,7 +566,7 @@ internal sealed class VeloDownloadsPopover : Control
 
     public VeloDownloadsPopover()
     {
-        Size = new Size(348, 108);
+        Size = new Size(368, 126);
         Visible = false;
         Cursor = Cursors.Hand;
         SetStyle(ControlStyles.AllPaintingInWmPaint |
@@ -582,11 +583,17 @@ internal sealed class VeloDownloadsPopover : Control
         base.OnResize(e);
         _cachedCard?.Dispose();
         _cachedCard = null;
+        Region?.Dispose();
+        Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _cachedCard?.Dispose();
+        if (disposing)
+        {
+            _cachedCard?.Dispose();
+            Region?.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -640,21 +647,21 @@ internal sealed class VeloDownloadsPopover : Control
     private void UpdateDynamicHeight()
     {
         int count = Math.Max(1, _entries.Count);
-        int newH = _entries.Count == 0 ? 108 : 54 + count * 58 + 8;
+        int newH = _entries.Count == 0 ? 126 : 56 + count * 66 + 8;
         if (Height != newH)
         {
             Height = newH;
             _cachedCard?.Dispose();
             _cachedCard = null;
             Region?.Dispose();
-            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 14f));
+            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
         }
     }
 
-    private Rectangle OpenFolderHeaderBounds => new(Width - 118, 12, 64, 22);
-    private Rectangle ClearHeaderBounds => new(Width - 50, 12, 38, 22);
-    private Rectangle GetRowBounds(int index) => new(12, 50 + index * 58, Width - 24, 50);
-    private Rectangle GetRowActionBounds(int index) => new(Width - 46, 63 + index * 58, 24, 24);
+    private Rectangle OpenFolderHeaderBounds => new(Width - 122, 13, 62, 24);
+    private Rectangle ClearHeaderBounds => new(Width - 54, 13, 40, 24);
+    private Rectangle GetRowBounds(int index) => new(14, 52 + index * 66, Width - 28, 58);
+    private Rectangle GetRowActionBounds(int index) => new(Width - 48, 68 + index * 66, 26, 26);
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -693,6 +700,29 @@ internal sealed class VeloDownloadsPopover : Control
         _hoverActionBtn = false;
         Invalidate();
         base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            if (!GetRowBounds(i).Contains(e.Location) || GetRowActionBounds(i).Contains(e.Location))
+                continue;
+
+            VeloDownloadEntry entry = _entries[i];
+            if (entry.State == CoreWebView2DownloadState.Completed && File.Exists(entry.ResultFilePath))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(entry.ResultFilePath) { UseShellExecute = true });
+                }
+                catch { }
+            }
+            return;
+        }
+        base.OnMouseDoubleClick(e);
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -737,32 +767,6 @@ internal sealed class VeloDownloadsPopover : Control
                 }
                 return;
             }
-
-            if (entry.State == CoreWebView2DownloadState.Completed && File.Exists(entry.ResultFilePath))
-            {
-                try
-                {
-                    string ext = Path.GetExtension(entry.ResultFilePath);
-                    bool isDangerousExe = ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
-                                          ext.Equals(".bat", StringComparison.OrdinalIgnoreCase) ||
-                                          ext.Equals(".cmd", StringComparison.OrdinalIgnoreCase) ||
-                                          ext.Equals(".ps1", StringComparison.OrdinalIgnoreCase) ||
-                                          ext.Equals(".vbs", StringComparison.OrdinalIgnoreCase) ||
-                                          ext.Equals(".msi", StringComparison.OrdinalIgnoreCase) ||
-                                          ext.Equals(".scr", StringComparison.OrdinalIgnoreCase) ||
-                                          ext.Equals(".hta", StringComparison.OrdinalIgnoreCase);
-
-                    if (isDangerousExe)
-                    {
-                        Process.Start("explorer.exe", $"/select,\"{entry.ResultFilePath}\"");
-                    }
-                    else
-                    {
-                        Process.Start(new ProcessStartInfo(entry.ResultFilePath) { UseShellExecute = true });
-                    }
-                }
-                catch { }
-            }
             return;
         }
 
@@ -786,25 +790,38 @@ internal sealed class VeloDownloadsPopover : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
-        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 14f));
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 16f);
+        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
         g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
 
-        g.DrawString("Downloads", UiPalette.FontTitleBold, UiPalette.BrushTextPrimary, new RectangleF(14, 10, 140, 26), UiPalette.FormatLeftEllipsis);
+        float dx = 24f;
+        float dy = 25f;
+        using (var glow = new SolidBrush(Color.FromArgb(26, 56, 189, 248)))
+        {
+            g.FillEllipse(glow, dx - 12f, dy - 12f, 24f, 24f);
+        }
+        using (var dlPen = new Pen(Color.FromArgb(56, 189, 248), 1.75f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+        {
+            g.DrawLine(dlPen, dx, dy - 5.5f, dx, dy + 2.5f);
+            g.DrawLines(dlPen, new[] { new PointF(dx - 3.5f, dy - 0.8f), new PointF(dx, dy + 2.8f), new PointF(dx + 3.5f, dy - 0.8f) });
+            g.DrawLine(dlPen, dx - 5f, dy + 5.5f, dx + 5f, dy + 5.5f);
+        }
+
+        g.DrawString("Downloads", UiPalette.FontTitleBold, UiPalette.BrushTextPrimary, new RectangleF(42, 13, 140, 24), UiPalette.FormatLeftEllipsis);
 
         DrawHeaderChip(g, OpenFolderHeaderBounds, "Folder", _hoverOpenFolderHeader, false);
         DrawHeaderChip(g, ClearHeaderBounds, "Clear", _hoverClearHeader, false);
 
-        g.DrawLine(UiPalette.PenDivider, 14, 42, Width - 14, 42);
+        g.DrawLine(UiPalette.PenDivider, 14, 44, Width - 14, 44);
 
         if (_entries.Count == 0)
         {
             g.DrawString(
-                "No downloads in this session",
-                UiPalette.FontSub,
+                "No downloads yet · Ctrl+J",
+                UiPalette.FontRowRegular,
                 UiPalette.BrushTextSubtle,
-                new RectangleF(0, 46, Width, Height - 50),
+                new RectangleF(0, 48, Width, Height - 52),
                 UiPalette.FormatCenter);
             return;
         }
@@ -813,14 +830,30 @@ internal sealed class VeloDownloadsPopover : Control
         {
             VeloDownloadEntry item = _entries[i];
             Rectangle rowRect = GetRowBounds(i);
-            using GraphicsPath rowPath = UiGeometry.CreateRoundedRect(rowRect, 10f);
+            using GraphicsPath rowPath = UiGeometry.CreateRoundedRect(rowRect, 11f);
 
             g.FillPath(i == _hoveredIndex ? UiPalette.BrushRowHover : UiPalette.BrushRowIdle, rowPath);
+            g.DrawPath(UiPalette.PenDivider, rowPath);
 
-            var nameRect = new RectangleF(rowRect.X + 10, rowRect.Y + 4, rowRect.Width - 48, 18);
+            string ext = Path.GetExtension(item.FileName).TrimStart('.').ToUpperInvariant();
+            if (string.IsNullOrEmpty(ext)) ext = "FILE";
+            if (ext.Length > 4) ext = ext[..4];
+
+            var badgeRect = new RectangleF(rowRect.X + 10, rowRect.Y + 12, 34, 34);
+            using (GraphicsPath bp = UiGeometry.CreateRoundedRect(badgeRect, 9f))
+            using (var badgeBg = new SolidBrush(Color.FromArgb(34, 42, 60)))
+            {
+                g.FillPath(badgeBg, bp);
+            }
+            SolidBrush extBrush = (ext == "EXE" || ext == "MSI")
+                ? UiPalette.BrushTextSky
+                : (item.State == CoreWebView2DownloadState.Completed ? UiPalette.BrushTextEmerald : UiPalette.BrushTextMuted);
+            g.DrawString(ext, FontExtBadge, extBrush, badgeRect, UiPalette.FormatCenter);
+
+            var nameRect = new RectangleF(rowRect.X + 52, rowRect.Y + 7, rowRect.Width - 92, 18);
             g.DrawString(item.FileName, UiPalette.FontFile, UiPalette.BrushTextPrimary, nameRect, UiPalette.FormatLeftEllipsis);
 
-            var barBgRect = new RectangleF(rowRect.X + 10, rowRect.Y + 26, rowRect.Width - 52, 5f);
+            var barBgRect = new RectangleF(rowRect.X + 52, rowRect.Y + 29, rowRect.Width - 94, 5f);
             using (GraphicsPath barBgPath = UiGeometry.CreateRoundedRect(barBgRect, 2.5f))
             {
                 g.FillPath(UiPalette.BrushBarTrack, barBgPath);
@@ -842,14 +875,14 @@ internal sealed class VeloDownloadsPopover : Control
 
             string statusText = item.State switch
             {
-                CoreWebView2DownloadState.Completed => $"Completed · {UiGeometry.FormatBytes(item.BytesReceived)} · Click to open",
+                CoreWebView2DownloadState.Completed => $"{UiGeometry.FormatBytes(item.BytesReceived)} · Double-click to open",
                 CoreWebView2DownloadState.Interrupted => "Canceled / Interrupted",
                 _ => item.TotalBytes > 0
                     ? $"{UiGeometry.FormatBytes(item.BytesReceived)} / {UiGeometry.FormatBytes(item.TotalBytes)} ({(int)(ratio * 100)}%)"
                     : $"{UiGeometry.FormatBytes(item.BytesReceived)} · Downloading..."
             };
 
-            var subRect = new RectangleF(rowRect.X + 10, rowRect.Y + 32, rowRect.Width - 48, 16);
+            var subRect = new RectangleF(rowRect.X + 52, rowRect.Y + 37, rowRect.Width - 92, 16);
             g.DrawString(statusText, UiPalette.FontSub, UiPalette.BrushTextMuted, subRect, UiPalette.FormatLeftEllipsis);
 
             Rectangle actRect = GetRowActionBounds(i);
@@ -882,7 +915,7 @@ internal sealed class VeloDownloadsPopover : Control
 
     internal static void DrawHeaderChip(Graphics g, Rectangle bounds, string text, bool hovered, bool activeToggle)
     {
-        using GraphicsPath path = UiGeometry.CreateRoundedRect(bounds, 7f);
+        using GraphicsPath path = UiGeometry.CreateRoundedRect(bounds, 8f);
         SolidBrush bg = hovered ? UiPalette.BrushChipHover : (activeToggle ? UiPalette.BrushChipActive : UiPalette.BrushChipIdle);
         g.FillPath(bg, path);
         SolidBrush fg = activeToggle ? UiPalette.BrushTextEmerald : (hovered ? UiPalette.BrushTextPrimary : UiPalette.BrushTextMuted);
