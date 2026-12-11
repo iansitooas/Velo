@@ -1,0 +1,27 @@
+name: ✨ Sugerir una Función
+description: ¿Tenés una idea para hacer Velo más rápido, limpio o útil? Contanos acá.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ¡Nos encanta escuchar ideas nuevas para **Velo**! Recordá que el objetivo del navegador es mantenerse ultra liviano, rápido y minimalista.
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: ¿Qué función te gustaría agregar o mejorar?
+      description: Explicá tu idea con el mayor detalle posible y qué problema resuelve.
+      placeholder: "Me gustaría que Velo tenga..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 🎨 Referencias / Capturas de ejemplo (Opcional)
+      description: Arrastrá y soltá imágenes o pegalas con `Ctrl + V` si querés mostrar un diseño o ejemplo visual de otro navegador.
+      placeholder: "Pegá o arrastrá imágenes de referencia acá (opcional)..."
+    validations:
+      required: false

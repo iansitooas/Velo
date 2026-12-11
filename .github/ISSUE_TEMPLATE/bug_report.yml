@@ -1,0 +1,61 @@
+name: 🐛 Reportar un Bug
+description: ¿Encontraste un error, fallo visual o problema en Velo? Reportalo acá y adjuntá capturas para solucionarlo rápido.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ¡Gracias por ayudar a mejorar **Velo**! Completá los datos de abajo para que podamos reproducir y arreglar el problema lo antes posible.
+
+  - type: input
+    id: version
+    attributes:
+      label: Versión de Velo
+      description: ¿Qué versión estás usando? (podés verla en el menú o en la configuración).
+      placeholder: "ej: v1.0.14"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Sistema Operativo
+      options:
+        - Windows 11
+        - Windows 10
+        - Otro
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: ¿Qué pasó y cómo reproducirlo?
+      description: Contanos qué estabas haciendo, qué esperabas que pasara y qué pasó en realidad.
+      placeholder: |
+        1. Abrí Velo y entré a...
+        2. Hice clic en...
+        3. Pasó esto...
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 📸 Capturas de pantalla / Fotos (Muy recomendado)
+      description: |
+        Arrastrá y soltá imágenes acá, o copialas y pegalas con `Ctrl + V` (también podés subir un video corto o GIF).
+        Esto ayuda muchísimo a detectar bugs visuales, errores de resolución o fallos en páginas.
+      placeholder: "Pegá o arrastrá tus capturas acá..."
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Info extra (opcional)
+      description: URL de la página donde pasó (si aplica), resolución de pantalla o cualquier otro detalle útil.
+      placeholder: "ej: Resolución 1920x1080, me pasó en youtube.com..."
+    validations:
+      required: false

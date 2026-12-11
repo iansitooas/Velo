@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 Preguntas o charlas generales
+    url: https://github.com/iansitooas/Velo/discussions
+    about: ¿Tenés una duda o querés charlar sobre Velo? Usá Discussions en lugar de abrir un Issue.
