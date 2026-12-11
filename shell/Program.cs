@@ -2273,6 +2273,8 @@ internal sealed class VeloWindow : Form
     private readonly List<string> _bookmarks = new();
     private readonly Dictionary<string, CoreWebView2PermissionState> _sitePermissions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Stack<string> _closedTabUrls = new();
+    private readonly List<string> _lastSessionUrls = new();
+    private Panel? _restoreSessionPopup;
     private readonly Panel _bookmarksBar = new() { Dock = DockStyle.Top, Height = 28, Visible = false, Padding = new Padding(10, 2, 10, 2) };
     private readonly bool _isIncognito;
     private readonly System.Windows.Forms.Timer _suggestDebounceTimer;
@@ -3046,6 +3048,11 @@ internal sealed class VeloWindow : Form
 
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "velo_boot.log"),
                 $"OK: Booted in {_bootTimeMs}ms | Title={Text}");
+
+            if (!_isIncognito && _lastSessionUrls.Count > 0)
+            {
+                ShowRestoreSessionPopup();
+            }
 
             _ = CheckForUpdatesQuietlyAsync();
         }
@@ -3963,18 +3970,136 @@ internal sealed class VeloWindow : Form
             if (File.Exists(LastSessionFilePath))
             {
                 string[] lines = File.ReadAllLines(LastSessionFilePath);
-                for (int i = lines.Length - 1; i >= 0; i--)
+                foreach (string raw in lines)
                 {
-                    string u = lines[i].Trim();
+                    string u = raw.Trim();
                     if (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                         u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                     {
-                        _closedTabUrls.Push(u);
+                        _lastSessionUrls.Add(u);
                     }
+                }
+                for (int i = _lastSessionUrls.Count - 1; i >= 0; i--)
+                {
+                    _closedTabUrls.Push(_lastSessionUrls[i]);
                 }
             }
         }
         catch { }
+    }
+
+    private void ShowRestoreSessionPopup()
+    {
+        if (_restoreSessionPopup != null) return;
+        int count = _lastSessionUrls.Count;
+        string msg = count == 1 ? "¿Restaurar 1 pestaña anterior?" : $"¿Restaurar {count} pestañas anteriores?";
+
+        var popup = new Panel
+        {
+            Size = new Size(375, 48),
+            BackColor = Color.FromArgb(20, 24, 34),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(Width - 395, _headerBar.Height + _toolbarPanel.Height + 10)
+        };
+        popup.Paint += (_, e) =>
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            int r = 12;
+            var rect = new Rectangle(0, 0, popup.Width - 1, popup.Height - 1);
+            using var path = new GraphicsPath();
+            path.AddArc(rect.X, rect.Y, r, r, 180, 90);
+            path.AddArc(rect.Right - r, rect.Y, r, r, 270, 90);
+            path.AddArc(rect.Right - r, rect.Bottom - r, r, r, 0, 90);
+            path.AddArc(rect.X, rect.Bottom - r, r, r, 90, 90);
+            path.CloseFigure();
+            using var bg = new SolidBrush(Color.FromArgb(20, 24, 34));
+            using var border = new Pen(Color.FromArgb(110, 231, 183), 1.4f);
+            e.Graphics.FillPath(bg, path);
+            e.Graphics.DrawPath(border, path);
+        };
+
+        var lbl = new Label
+        {
+            Text = msg,
+            ForeColor = Color.FromArgb(241, 245, 255),
+            BackColor = Color.Transparent,
+            Font = UiPalette.FontRowBold,
+            AutoSize = false,
+            Size = new Size(220, 30),
+            Location = new Point(14, 11),
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+
+        var btnRestore = new Label
+        {
+            Text = "Restaurar",
+            ForeColor = Color.FromArgb(14, 17, 23),
+            BackColor = Color.FromArgb(110, 231, 183),
+            Font = UiPalette.FontChip,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Size = new Size(86, 28),
+            Location = new Point(242, 10),
+            Cursor = Cursors.Hand
+        };
+        btnRestore.MouseEnter += (_, _) => btnRestore.BackColor = Color.FromArgb(145, 242, 204);
+        btnRestore.MouseLeave += (_, _) => btnRestore.BackColor = Color.FromArgb(110, 231, 183);
+
+        var btnClose = new Label
+        {
+            Text = "×",
+            ForeColor = Color.FromArgb(148, 163, 194),
+            BackColor = Color.Transparent,
+            Font = UiPalette.FontTitleBold,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Size = new Size(28, 28),
+            Location = new Point(336, 10),
+            Cursor = Cursors.Hand
+        };
+        btnClose.MouseEnter += (_, _) => btnClose.ForeColor = Color.White;
+        btnClose.MouseLeave += (_, _) => btnClose.ForeColor = Color.FromArgb(148, 163, 194);
+
+        var autoHideTimer = new System.Windows.Forms.Timer { Interval = 12_000 };
+        void DismissPopup()
+        {
+            autoHideTimer.Stop();
+            autoHideTimer.Dispose();
+            if (_restoreSessionPopup != null)
+            {
+                Controls.Remove(_restoreSessionPopup);
+                _restoreSessionPopup.Dispose();
+                _restoreSessionPopup = null;
+            }
+        }
+
+        autoHideTimer.Tick += (_, _) => DismissPopup();
+        btnClose.Click += (_, _) => DismissPopup();
+        btnRestore.Click += async (_, _) =>
+        {
+            var urls = _lastSessionUrls.ToArray();
+            _lastSessionUrls.Clear();
+            DismissPopup();
+            for (int i = 0; i < urls.Length; i++)
+            {
+                if (i == 0 && _tabs.Count == 1 && _activeTab?.View.CoreWebView2 != null &&
+                    _activeTab.CurrentUrl.StartsWith("https://www.google.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    _activeTab.View.CoreWebView2.Navigate(urls[0]);
+                }
+                else
+                {
+                    await CreateNewTabAsync(urls[i]);
+                }
+            }
+        };
+
+        popup.Controls.Add(lbl);
+        popup.Controls.Add(btnRestore);
+        popup.Controls.Add(btnClose);
+
+        _restoreSessionPopup = popup;
+        Controls.Add(popup);
+        popup.BringToFront();
+        autoHideTimer.Start();
     }
 
     private void RebuildBookmarksBar()
