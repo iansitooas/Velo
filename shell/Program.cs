@@ -640,7 +640,15 @@ internal sealed class VeloDownloadsPopover : Control
     private void UpdateDynamicHeight()
     {
         int count = Math.Max(1, _entries.Count);
-        Height = _entries.Count == 0 ? 108 : 54 + count * 58 + 8;
+        int newH = _entries.Count == 0 ? 108 : 54 + count * 58 + 8;
+        if (Height != newH)
+        {
+            Height = newH;
+            _cachedCard?.Dispose();
+            _cachedCard = null;
+            Region?.Dispose();
+            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 14f));
+        }
     }
 
     private Rectangle OpenFolderHeaderBounds => new(Width - 118, 12, 64, 22);
@@ -779,6 +787,7 @@ internal sealed class VeloDownloadsPopover : Control
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
         _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
+        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 14f));
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
         g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
 
@@ -1021,6 +1030,7 @@ internal sealed class VeloShieldPopover : Control
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
         _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
+        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 14f));
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
         g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
 
@@ -1276,15 +1286,20 @@ internal sealed class VeloOmniboxDropdown : Control
             return;
         }
 
-        int targetHeight = _items.Count * 34 + 12;
+        int targetHeight = _items.Count * 36 + 14;
         if (Height != targetHeight)
         {
             Height = targetHeight;
             _cachedCard?.Dispose();
             _cachedCard = null;
+            Region?.Dispose();
+            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
         }
-        Visible = true;
-        BringToFront();
+        if (!Visible)
+        {
+            Visible = true;
+            BringToFront();
+        }
         Invalidate();
     }
 
@@ -1304,15 +1319,21 @@ internal sealed class VeloOmniboxDropdown : Control
         base.OnResize(e);
         _cachedCard?.Dispose();
         _cachedCard = null;
+        Region?.Dispose();
+        Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _cachedCard?.Dispose();
+        if (disposing)
+        {
+            _cachedCard?.Dispose();
+            Region?.Dispose();
+        }
         base.Dispose(disposing);
     }
 
-    private Rectangle GetRowBounds(int index) => new(6, 6 + index * 34, Width - 12, 32);
+    private Rectangle GetRowBounds(int index) => new(7, 7 + index * 36, Width - 14, 34);
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -1359,9 +1380,13 @@ internal sealed class VeloOmniboxDropdown : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 16f);
+        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
-        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+        using (var subtleBorder = new Pen(Color.FromArgb(44, 52, 70), 1f))
+        {
+            g.DrawPath(subtleBorder, _cachedCard);
+        }
 
         for (int i = 0; i < _items.Count; i++)
         {
@@ -1370,16 +1395,28 @@ internal sealed class VeloOmniboxDropdown : Control
             bool active = i == _selectedIndex || i == _hoveredIndex;
             if (active)
             {
-                using GraphicsPath rowPath = UiGeometry.CreateRoundedRect(row, 9f);
+                using GraphicsPath rowPath = UiGeometry.CreateRoundedRect(row, 10f);
                 g.FillPath(UiPalette.BrushRowHover, rowPath);
+
+                if (i == _selectedIndex)
+                {
+                    using GraphicsPath bar = UiGeometry.CreateRoundedRect(new RectangleF(row.X + 3f, row.Y + 8f, 3f, row.Height - 16f), 1.5f);
+                    g.FillPath(UiPalette.BrushActiveDot, bar);
+                }
             }
 
-            float icx = row.X + 16f;
+            float icx = row.X + 20f;
             float icy = row.Y + row.Height / 2f;
             if (item.IsUrl)
             {
-                g.DrawEllipse(UiPalette.PenLockEmerald, icx - 5f, icy - 5f, 10f, 10f);
-                g.DrawLine(UiPalette.PenLockEmerald, icx - 5f, icy, icx + 5f, icy);
+                using var linkPen = new Pen(Color.FromArgb(56, 189, 248), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                g.DrawLine(linkPen, icx - 3.5f, icy + 3.5f, icx + 3.5f, icy - 3.5f);
+                g.DrawLines(linkPen, new[]
+                {
+                    new PointF(icx - 1.5f, icy - 3.5f),
+                    new PointF(icx + 3.5f, icy - 3.5f),
+                    new PointF(icx + 3.5f, icy + 1.5f)
+                });
             }
             else
             {
@@ -1387,7 +1424,7 @@ internal sealed class VeloOmniboxDropdown : Control
                 g.DrawLine(UiPalette.PenSearchIcon, icx + 1.8f, icy + 1.8f, icx + 4.5f, icy + 4.5f);
             }
 
-            var textRect = new RectangleF(row.X + 32f, row.Y, row.Width - 40f, row.Height);
+            var textRect = new RectangleF(row.X + 38f, row.Y, row.Width - 48f, row.Height);
             g.DrawString(
                 item.Text,
                 UiPalette.FontRowRegular,
@@ -2001,7 +2038,7 @@ internal sealed class VeloWindow : Form
             }
         };
 
-        _suggestDebounceTimer = new System.Windows.Forms.Timer { Interval = 110 };
+        _suggestDebounceTimer = new System.Windows.Forms.Timer { Interval = 65 };
         _suggestDebounceTimer.Tick += async (_, _) =>
         {
             _suggestDebounceTimer.Stop();
