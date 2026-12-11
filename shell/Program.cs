@@ -44,6 +44,46 @@ internal static class NativeWin32
     [DllImport("user32.dll")]
     public static extern nint SendMessage(nint hWnd, int msg, nint wParam, nint lParam);
 
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(nint hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(nint hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    public static void ForceForegroundWindow(nint handle)
+    {
+        try
+        {
+            ShowWindow(handle, 9); // SW_RESTORE if minimized
+            nint fg = GetForegroundWindow();
+            uint fgThread = GetWindowThreadProcessId(fg, out _);
+            uint curThread = GetCurrentThreadId();
+            if (fgThread != 0 && fgThread != curThread)
+            {
+                AttachThreadInput(curThread, fgThread, true);
+                SetForegroundWindow(handle);
+                AttachThreadInput(curThread, fgThread, false);
+            }
+            else
+            {
+                SetForegroundWindow(handle);
+            }
+        }
+        catch { }
+    }
+
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
 
@@ -3883,6 +3923,13 @@ internal sealed class VeloWindow : Form
         {
             WindowState = FormWindowState.Normal;
         }
+        if (!_isFullScreen)
+        {
+            TopMost = true;
+            TopMost = false;
+        }
+        NativeWin32.ForceForegroundWindow(Handle);
+        BringToFront();
         Activate();
         _ = CreateNewTabAsync(url);
     }
