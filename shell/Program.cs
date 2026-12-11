@@ -1234,12 +1234,177 @@ internal sealed class RoundedTabPill : Control
     }
 }
 
+internal sealed class OmniboxSuggestion
+{
+    public string Text { get; set; } = string.Empty;
+    public bool IsUrl { get; set; }
+}
+
+// Ultra-fast double-buffered Omnibox Autocomplete Dropdown (0-ms local + 120-ms Google suggestions)
+internal sealed class VeloOmniboxDropdown : Control
+{
+    private readonly List<OmniboxSuggestion> _items = new();
+    private GraphicsPath? _cachedCard;
+    private int _selectedIndex = -1;
+    private int _hoveredIndex = -1;
+
+    public event Action<string>? SuggestionChosen;
+
+    public VeloOmniboxDropdown()
+    {
+        Visible = false;
+        Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = Color.FromArgb(13, 15, 21);
+    }
+
+    public bool HasItems => _items.Count > 0;
+
+    public void SetSuggestions(List<OmniboxSuggestion> items)
+    {
+        _items.Clear();
+        _items.AddRange(items);
+        _selectedIndex = -1;
+        _hoveredIndex = -1;
+
+        if (_items.Count == 0)
+        {
+            Visible = false;
+            return;
+        }
+
+        int targetHeight = _items.Count * 34 + 12;
+        if (Height != targetHeight)
+        {
+            Height = targetHeight;
+            _cachedCard?.Dispose();
+            _cachedCard = null;
+        }
+        Visible = true;
+        BringToFront();
+        Invalidate();
+    }
+
+    public string? MoveSelection(int delta)
+    {
+        if (_items.Count == 0) return null;
+        _selectedIndex = (_selectedIndex + delta + _items.Count) % _items.Count;
+        Invalidate();
+        return _items[_selectedIndex].Text;
+    }
+
+    public string? GetSelectedText() =>
+        _selectedIndex >= 0 && _selectedIndex < _items.Count ? _items[_selectedIndex].Text : null;
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        _cachedCard?.Dispose();
+        _cachedCard = null;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _cachedCard?.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private Rectangle GetRowBounds(int index) => new(6, 6 + index * 34, Width - 12, 32);
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        int hov = -1;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (GetRowBounds(i).Contains(e.Location))
+            {
+                hov = i;
+                break;
+            }
+        }
+        if (hov != _hoveredIndex)
+        {
+            _hoveredIndex = hov;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hoveredIndex = -1;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            if (GetRowBounds(i).Contains(e.Location))
+            {
+                SuggestionChosen?.Invoke(_items[i].Text);
+                return;
+            }
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f);
+        g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+
+        for (int i = 0; i < _items.Count; i++)
+        {
+            OmniboxSuggestion item = _items[i];
+            Rectangle row = GetRowBounds(i);
+            bool active = i == _selectedIndex || i == _hoveredIndex;
+            if (active)
+            {
+                using GraphicsPath rowPath = UiGeometry.CreateRoundedRect(row, 9f);
+                g.FillPath(UiPalette.BrushRowHover, rowPath);
+            }
+
+            float icx = row.X + 16f;
+            float icy = row.Y + row.Height / 2f;
+            if (item.IsUrl)
+            {
+                g.DrawEllipse(UiPalette.PenLockEmerald, icx - 5f, icy - 5f, 10f, 10f);
+                g.DrawLine(UiPalette.PenLockEmerald, icx - 5f, icy, icx + 5f, icy);
+            }
+            else
+            {
+                g.DrawEllipse(UiPalette.PenSearchIcon, icx - 4.5f, icy - 4.5f, 7.5f, 7.5f);
+                g.DrawLine(UiPalette.PenSearchIcon, icx + 1.8f, icy + 1.8f, icx + 4.5f, icy + 4.5f);
+            }
+
+            var textRect = new RectangleF(row.X + 32f, row.Y, row.Width - 40f, row.Height);
+            g.DrawString(
+                item.Text,
+                UiPalette.FontRowRegular,
+                item.IsUrl ? UiPalette.BrushTextSky : (active ? UiPalette.BrushTextPrimary : UiPalette.BrushTextMuted),
+                textRect,
+                UiPalette.FormatLeftEllipsis);
+        }
+    }
+}
+
 // Rounded Pill Address Bar with cached paths and static palette resources
 internal sealed class RoundedAddressPill : Control
 {
     private readonly TextBox _input;
     private bool _focused;
     private bool _selectAllOnMouseUp;
+    private bool _suppressTextChanged;
     private bool _goHovered;
     private bool _isSecureHttps = true;
     private GraphicsPath? _cachedPill;
@@ -1247,6 +1412,9 @@ internal sealed class RoundedAddressPill : Control
     private GraphicsPath? _cachedLockBody;
 
     public event Action<string>? NavigateRequested;
+    public event Action<string>? QueryTextChanged;
+    public event Func<int, string?>? SuggestionMoveRequested;
+    public event Action? DismissSuggestionsRequested;
 
     public RoundedAddressPill()
     {
@@ -1292,12 +1460,39 @@ internal sealed class RoundedAddressPill : Control
             _focused = false;
             _selectAllOnMouseUp = false;
             Invalidate();
+            BeginInvoke(() => DismissSuggestionsRequested?.Invoke());
+        };
+        _input.TextChanged += (_, _) =>
+        {
+            if (!_suppressTextChanged && _focused)
+            {
+                QueryTextChanged?.Invoke(_input.Text);
+            }
         };
         _input.KeyDown += (_, e) =>
         {
+            if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up)
+            {
+                e.SuppressKeyPress = true;
+                string? chosen = SuggestionMoveRequested?.Invoke(e.KeyCode == Keys.Down ? 1 : -1);
+                if (chosen != null)
+                {
+                    _suppressTextChanged = true;
+                    _input.Text = chosen;
+                    _input.SelectionStart = chosen.Length;
+                    _suppressTextChanged = false;
+                }
+                return;
+            }
+            if (e.KeyCode == Keys.Escape)
+            {
+                DismissSuggestionsRequested?.Invoke();
+                return;
+            }
             if (e.KeyCode == Keys.Enter)
             {
                 e.SuppressKeyPress = true;
+                DismissSuggestionsRequested?.Invoke();
                 NavigateRequested?.Invoke(_input.Text);
             }
         };
@@ -1311,7 +1506,9 @@ internal sealed class RoundedAddressPill : Control
         get => _input.Text;
         set
         {
+            _suppressTextChanged = true;
             _input.Text = value;
+            _suppressTextChanged = false;
             _isSecureHttps = value.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
             Invalidate();
         }
@@ -1565,7 +1762,21 @@ internal sealed class VeloWindow : Form
     private readonly VectorIconButton _shieldBtn;
     private readonly VeloDownloadsPopover _downloadsPopover;
     private readonly VeloShieldPopover _shieldPopover;
+    private readonly VeloOmniboxDropdown _omniboxDropdown;
     private readonly Panel _contentContainer;
+
+    private static readonly HttpClient SharedSuggestHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private static readonly string[] TopSites =
+    {
+        "youtube.com", "google.com", "gemini.google.com", "discord.com",
+        "github.com", "twitch.tv", "mercadolibre.com.ar", "netflix.com",
+        "instagram.com", "web.whatsapp.com", "x.com", "reddit.com",
+        "open.spotify.com", "store.steampowered.com", "chatgpt.com"
+    };
+    private readonly List<string> _recentDomains = new();
+    private readonly System.Windows.Forms.Timer _suggestDebounceTimer;
+    private CancellationTokenSource? _suggestCts;
+    private string _pendingSuggestQuery = string.Empty;
 
     private readonly List<VeloTab> _tabs = new();
     private VeloTab? _activeTab;
@@ -1724,6 +1935,15 @@ internal sealed class VeloWindow : Form
                 _activeTab.View.Focus();
             }
         };
+        _addressPill.QueryTextChanged += OnAddressBarQueryChanged;
+        _addressPill.SuggestionMoveRequested += delta => _omniboxDropdown.MoveSelection(delta);
+        _addressPill.DismissSuggestionsRequested += () =>
+        {
+            if (!_omniboxDropdown.ClientRectangle.Contains(_omniboxDropdown.PointToClient(Cursor.Position)))
+            {
+                _omniboxDropdown.Visible = false;
+            }
+        };
 
         _downloadsBtn = new VectorIconButton(VectorIconKind.Downloads, 34, 34)
         {
@@ -1770,6 +1990,25 @@ internal sealed class VeloWindow : Form
         _shieldPopover.SetDefaultBrowserRequested += () => OpenDefaultBrowserSettings();
         _shieldPopover.UpdateActionRequested += async () => await HandleUpdateActionAsync();
 
+        _omniboxDropdown = new VeloOmniboxDropdown();
+        _omniboxDropdown.SuggestionChosen += text =>
+        {
+            _omniboxDropdown.Visible = false;
+            if (_activeTab?.View.CoreWebView2 != null)
+            {
+                _activeTab.View.CoreWebView2.Navigate(ResolveOmniboxInput(text));
+                _activeTab.View.Focus();
+            }
+        };
+
+        _suggestDebounceTimer = new System.Windows.Forms.Timer { Interval = 110 };
+        _suggestDebounceTimer.Tick += async (_, _) =>
+        {
+            _suggestDebounceTimer.Stop();
+            await FetchGoogleSuggestionsAsync(_pendingSuggestQuery);
+        };
+
+        Controls.Add(_omniboxDropdown);
         Controls.Add(_downloadsPopover);
         Controls.Add(_shieldPopover);
         Controls.Add(_contentContainer);
@@ -1901,6 +2140,10 @@ internal sealed class VeloWindow : Form
             _downloadsBtn.IsActiveToggle = false;
             _downloadsBtn.Invalidate();
         }
+        if (_omniboxDropdown != null && _omniboxDropdown.Visible)
+        {
+            _omniboxDropdown.Visible = false;
+        }
     }
 
     private void RefreshShieldPopoverStats()
@@ -1968,6 +2211,12 @@ internal sealed class VeloWindow : Form
         if (_downloadsPopover != null && _downloadsPopover.Visible)
         {
             _downloadsPopover.Location = new Point(Width - _downloadsPopover.Width - 52, _headerBar.Height + _toolbarPanel.Height + 4);
+        }
+        if (_omniboxDropdown != null)
+        {
+            _omniboxDropdown.Left = _addressPill.Left;
+            _omniboxDropdown.Top = _headerBar.Height + _toolbarPanel.Height + 2;
+            _omniboxDropdown.Width = _addressPill.Width;
         }
     }
 
@@ -2273,7 +2522,15 @@ internal sealed class VeloWindow : Form
         core.SourceChanged += (_, _) =>
         {
             tab.CurrentUrl = core.Source;
-            tab.FirstPartyHost = RustAdblockFfi.ExtractHostSpan(core.Source.AsSpan()).ToString();
+            string host = RustAdblockFfi.ExtractHostSpan(core.Source.AsSpan()).ToString();
+            tab.FirstPartyHost = host;
+            if (!string.IsNullOrWhiteSpace(host))
+            {
+                string cleanHost = host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host;
+                _recentDomains.RemoveAll(d => d.Equals(cleanHost, StringComparison.OrdinalIgnoreCase));
+                _recentDomains.Insert(0, cleanHost);
+                if (_recentDomains.Count > 50) _recentDomains.RemoveAt(_recentDomains.Count - 1);
+            }
             if (_activeTab == tab)
             {
                 if (!_addressPill.InputFocused)
@@ -2741,6 +2998,95 @@ internal sealed class VeloWindow : Form
             _shieldPopover.UpdateStatusText = "Update failed · Retry";
             _shieldPopover.Invalidate();
             _isUpdating = false;
+        }
+    }
+
+    private void OnAddressBarQueryChanged(string query)
+    {
+        _suggestDebounceTimer.Stop();
+        _suggestCts?.Cancel();
+
+        string trimmed = (query ?? string.Empty).Trim();
+        if (trimmed.Length < 2 || trimmed.Contains("://"))
+        {
+            _omniboxDropdown.Visible = false;
+            return;
+        }
+
+        // 1. Instant 0-ms local match from recent domains + top sites
+        List<OmniboxSuggestion> instant = BuildLocalSuggestions(trimmed);
+        _omniboxDropdown.Left = _addressPill.Left;
+        _omniboxDropdown.Top = _headerBar.Height + _toolbarPanel.Height + 2;
+        _omniboxDropdown.Width = _addressPill.Width;
+        _omniboxDropdown.SetSuggestions(instant);
+
+        // 2. Schedule 110-ms debounced Google Search suggestions
+        _pendingSuggestQuery = trimmed;
+        _suggestDebounceTimer.Start();
+    }
+
+    private List<OmniboxSuggestion> BuildLocalSuggestions(string query)
+    {
+        var results = new List<OmniboxSuggestion>(8);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string domain in _recentDomains)
+        {
+            if (domain.Contains(query, StringComparison.OrdinalIgnoreCase) && seen.Add(domain))
+            {
+                results.Add(new OmniboxSuggestion { Text = domain, IsUrl = true });
+                if (results.Count >= 3) break;
+            }
+        }
+
+        if (results.Count < 3)
+        {
+            foreach (string site in TopSites)
+            {
+                if (site.Contains(query, StringComparison.OrdinalIgnoreCase) && seen.Add(site))
+                {
+                    results.Add(new OmniboxSuggestion { Text = site, IsUrl = true });
+                    if (results.Count >= 3) break;
+                }
+            }
+        }
+
+        return results;
+    }
+
+    private async Task FetchGoogleSuggestionsAsync(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query) || !_addressPill.InputFocused) return;
+
+        var cts = new CancellationTokenSource();
+        _suggestCts = cts;
+        try
+        {
+            string url = $"https://suggestqueries.google.com/complete/search?client=firefox&q={Uri.EscapeDataString(query)}";
+            string json = await SharedSuggestHttp.GetStringAsync(url, cts.Token);
+            if (cts.IsCancellationRequested || !_addressPill.InputFocused) return;
+
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() < 2) return;
+
+            List<OmniboxSuggestion> merged = BuildLocalSuggestions(query);
+            var seen = new HashSet<string>(merged.Select(m => m.Text), StringComparer.OrdinalIgnoreCase);
+
+            foreach (JsonElement item in doc.RootElement[1].EnumerateArray())
+            {
+                string? text = item.GetString();
+                if (!string.IsNullOrWhiteSpace(text) && seen.Add(text))
+                {
+                    merged.Add(new OmniboxSuggestion { Text = text, IsUrl = false });
+                    if (merged.Count >= 7) break;
+                }
+            }
+
+            _omniboxDropdown.SetSuggestions(merged);
+        }
+        catch
+        {
+            // Keep local suggestions silently on network timeout/cancel
         }
     }
 
