@@ -1976,19 +1976,27 @@ internal sealed class VeloWindow : Form
         HideAllPopovers();
         if (_isFullScreen) return;
 
+        // Prevent clicks on disabled toolbar buttons (like Back/Forward on first page)
+        // from falling through to the toolbar and triggering window drag/unmaximize.
+        if (sender == _toolbarPanel &&
+            (_backBtn.Bounds.Contains(e.Location) ||
+             _forwardBtn.Bounds.Contains(e.Location) ||
+             _reloadBtn.Bounds.Contains(e.Location) ||
+             _addressPill.Bounds.Contains(e.Location) ||
+             _downloadsBtn.Bounds.Contains(e.Location) ||
+             _shieldBtn.Bounds.Contains(e.Location)))
+        {
+            return;
+        }
+
         if (e.Button == MouseButtons.Left && e.Clicks == 2)
         {
             ToggleCustomMaximize();
             return;
         }
 
-        if (e.Button == MouseButtons.Left)
+        if (e.Button == MouseButtons.Left && !_isCustomMaximized)
         {
-            if (_isCustomMaximized)
-            {
-                ToggleCustomMaximize();
-                Cursor.Position = new Point(Bounds.Left + Bounds.Width / 2, Bounds.Top + 18);
-            }
             NativeWin32.ReleaseCapture();
             NativeWin32.SendMessage(Handle, NativeWin32.WM_NCLBUTTONDOWN, NativeWin32.HT_CAPTION, 0);
         }
