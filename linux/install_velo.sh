@@ -25,6 +25,7 @@ fi
 
 echo "[*] Descargando Velo para Linux..."
 curl -fsSL "https://raw.githubusercontent.com/iansitooas/Velo/main/linux/velo_linux.py" -o "$INSTALL_DIR/velo_linux.py"
+curl -fsSL "https://raw.githubusercontent.com/iansitooas/Velo/main/linux/velo.png" -o "$INSTALL_DIR/velo.png"
 chmod +x "$INSTALL_DIR/velo_linux.py"
 
 cat > "$BIN_DIR/velo" <<EOF
@@ -38,6 +39,7 @@ cat > "$APP_DIR/velo.desktop" <<EOF
 Name=Velo Browser
 Comment=Navegador ultra-optimizado y minimalista
 Exec=$BIN_DIR/velo %u
+Icon=$INSTALL_DIR/velo.png
 Terminal=false
 Type=Application
 Categories=Network;WebBrowser;
