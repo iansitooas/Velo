@@ -1112,12 +1112,16 @@ internal sealed class RoundedTabPill : Control
 {
     private bool _hovered;
     private bool _closeHovered;
+    private bool _muteHovered;
     private GraphicsPath? _cachedPill;
 
     public bool IsActiveTab { get; set; }
     public bool IsFrozenTab { get; set; }
+    public bool IsPlayingAudio { get; set; }
+    public bool IsMutedTab { get; set; }
     public event EventHandler? TabSelected;
     public event EventHandler? TabClosed;
+    public event EventHandler? MuteToggled;
 
     public RoundedTabPill()
     {
@@ -1133,6 +1137,7 @@ internal sealed class RoundedTabPill : Control
     }
 
     private RectangleF CloseButtonBounds => new(Width - 25f, (Height - 18f) / 2f, 18f, 18f);
+    private RectangleF MuteButtonBounds => new(Width - 45f, (Height - 18f) / 2f, 18f, 18f);
 
     protected override void OnResize(EventArgs e)
     {
@@ -1157,9 +1162,11 @@ internal sealed class RoundedTabPill : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         bool overClose = CloseButtonBounds.Contains(e.Location);
-        if (overClose != _closeHovered)
+        bool overMute = (IsPlayingAudio || IsMutedTab) && MuteButtonBounds.Contains(e.Location);
+        if (overClose != _closeHovered || overMute != _muteHovered)
         {
             _closeHovered = overClose;
+            _muteHovered = overMute;
             Invalidate();
         }
         base.OnMouseMove(e);
@@ -1169,6 +1176,7 @@ internal sealed class RoundedTabPill : Control
     {
         _hovered = false;
         _closeHovered = false;
+        _muteHovered = false;
         Invalidate();
         base.OnMouseLeave(e);
     }
@@ -1179,6 +1187,10 @@ internal sealed class RoundedTabPill : Control
             (e.Button == MouseButtons.Left && CloseButtonBounds.Contains(e.Location)))
         {
             TabClosed?.Invoke(this, EventArgs.Empty);
+        }
+        else if (e.Button == MouseButtons.Left && (IsPlayingAudio || IsMutedTab) && MuteButtonBounds.Contains(e.Location))
+        {
+            MuteToggled?.Invoke(this, EventArgs.Empty);
         }
         else if (e.Button == MouseButtons.Left)
         {
@@ -1218,13 +1230,31 @@ internal sealed class RoundedTabPill : Control
         }
 
         // Pure GDI+ DrawString writes full alpha=255 so text never disappears on transparent controls
-        var textRect = new RectangleF(textLeft, 0, Math.Max(20f, Width - textLeft - 28f), Height);
+        float rightPad = (IsPlayingAudio || IsMutedTab) ? 48f : 28f;
+        var textRect = new RectangleF(textLeft, 0, Math.Max(20f, Width - textLeft - rightPad), Height);
         g.DrawString(
             Text,
             Font,
             IsActiveTab ? UiPalette.BrushTextPrimary : UiPalette.BrushTextMuted,
             textRect,
             UiPalette.FormatLeftEllipsis);
+
+        if (IsPlayingAudio || IsMutedTab)
+        {
+            RectangleF mRect = MuteButtonBounds;
+            if (_muteHovered) g.FillEllipse(UiPalette.BrushCloseHover, mRect);
+            float mx = mRect.X + mRect.Width / 2f;
+            float my = mRect.Y + mRect.Height / 2f;
+            using var spPen = new Pen(IsMutedTab ? Color.FromArgb(248, 113, 113) : Color.FromArgb(110, 231, 183), 1.4f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            g.DrawPolygon(spPen, new[] { new PointF(mx - 4f, my - 2f), new PointF(mx - 1.5f, my - 2f), new PointF(mx + 1.5f, my - 4.5f), new PointF(mx + 1.5f, my + 4.5f), new PointF(mx - 1.5f, my + 2f), new PointF(mx - 4f, my + 2f) });
+            if (IsMutedTab) g.DrawLine(spPen, mx - 4.5f, my + 4.5f, mx + 4.5f, my - 4.5f);
+            else g.DrawArc(spPen, mx + 1.5f, my - 3f, 4f, 6f, -60f, 120f);
+        }
 
         RectangleF closeRect = CloseButtonBounds;
         if (_closeHovered)
@@ -1248,6 +1278,124 @@ internal sealed class OmniboxSuggestion
 {
     public string Text { get; set; } = string.Empty;
     public bool IsUrl { get; set; }
+    public bool IsBookmark { get; set; }
+}
+
+// Lightweight floating Find-in-Page pill (Ctrl+F)
+internal sealed class VeloFindBar : Control
+{
+    private readonly TextBox _query;
+    private GraphicsPath? _cachedCard;
+    private int _hoverBtn = -1; // 0 = Prev, 1 = Next, 2 = Close
+
+    public event Action<string, bool>? FindRequested;
+    public event Action? CloseRequested;
+
+    public VeloFindBar()
+    {
+        Size = new Size(276, 40);
+        Visible = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = Color.FromArgb(13, 15, 21);
+
+        _query = new TextBox
+        {
+            BorderStyle = BorderStyle.None,
+            BackColor = UiPalette.BrushAddressBg.Color,
+            ForeColor = Color.FromArgb(238, 242, 255),
+            Font = UiPalette.FontRowRegular,
+            PlaceholderText = "Find in page...",
+            Location = new Point(14, 11),
+            Width = 166
+        };
+        _query.TextChanged += (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(_query.Text))
+                FindRequested?.Invoke(_query.Text, false);
+        };
+        _query.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                FindRequested?.Invoke(_query.Text, e.Shift);
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                CloseRequested?.Invoke();
+            }
+        };
+        Controls.Add(_query);
+    }
+
+    public void OpenAndFocus()
+    {
+        if (Region == null)
+            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 13f));
+        _query.BackColor = UiPalette.BrushAddressBg.Color;
+        Visible = true;
+        BringToFront();
+        _query.Focus();
+        _query.SelectAll();
+    }
+
+    private Rectangle GetBtnBounds(int idx) => new(190 + idx * 26, 8, 24, 24);
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        int hov = -1;
+        for (int i = 0; i < 3; i++)
+        {
+            if (GetBtnBounds(i).Contains(e.Location)) { hov = i; break; }
+        }
+        if (hov != _hoverBtn) { _hoverBtn = hov; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hoverBtn = -1;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        if (GetBtnBounds(0).Contains(e.Location)) FindRequested?.Invoke(_query.Text, true);
+        else if (GetBtnBounds(1).Contains(e.Location)) FindRequested?.Invoke(_query.Text, false);
+        else if (GetBtnBounds(2).Contains(e.Location)) CloseRequested?.Invoke();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _cachedCard?.Dispose(); Region?.Dispose(); }
+        base.Dispose(disposing);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 13f);
+        g.FillPath(UiPalette.BrushAddressBg, _cachedCard);
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+
+        for (int i = 0; i < 3; i++)
+        {
+            Rectangle b = GetBtnBounds(i);
+            if (_hoverBtn == i) g.FillEllipse(UiPalette.BrushCloseHover, b);
+            float cx = b.X + b.Width / 2f;
+            float cy = b.Y + b.Height / 2f;
+            using var p = new Pen(Color.FromArgb(200, 210, 232), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            if (i == 0) g.DrawLines(p, new[] { new PointF(cx - 4f, cy + 2f), new PointF(cx, cy - 2.5f), new PointF(cx + 4f, cy + 2f) });
+            else if (i == 1) g.DrawLines(p, new[] { new PointF(cx - 4f, cy - 2f), new PointF(cx, cy + 2.5f), new PointF(cx + 4f, cy - 2f) });
+            else { g.DrawLine(p, cx - 3.2f, cy - 3.2f, cx + 3.2f, cy + 3.2f); g.DrawLine(p, cx + 3.2f, cy - 3.2f, cx - 3.2f, cy + 3.2f); }
+        }
+    }
 }
 
 // Ultra-fast double-buffered Omnibox Autocomplete Dropdown (0-ms local + 120-ms Google suggestions)
@@ -1443,7 +1591,9 @@ internal sealed class RoundedAddressPill : Control
     private bool _selectAllOnMouseUp;
     private bool _suppressTextChanged;
     private bool _goHovered;
+    private bool _starHovered;
     private bool _isSecureHttps = true;
+    private bool _isBookmarked;
     private GraphicsPath? _cachedPill;
     private GraphicsPath? _cachedGoPath;
     private GraphicsPath? _cachedLockBody;
@@ -1452,6 +1602,7 @@ internal sealed class RoundedAddressPill : Control
     public event Action<string>? QueryTextChanged;
     public event Func<int, string?>? SuggestionMoveRequested;
     public event Action? DismissSuggestionsRequested;
+    public event Action? BookmarkToggled;
 
     public RoundedAddressPill()
     {
@@ -1559,6 +1710,15 @@ internal sealed class RoundedAddressPill : Control
 
     public bool InputFocused => _input.Focused;
 
+    public void SetBookmarked(bool bookmarked)
+    {
+        if (_isBookmarked != bookmarked)
+        {
+            _isBookmarked = bookmarked;
+            Invalidate();
+        }
+    }
+
     public void FocusAndSelectAll()
     {
         _input.Focus();
@@ -1566,6 +1726,7 @@ internal sealed class RoundedAddressPill : Control
     }
 
     private RectangleF GoButtonBounds => new(Width - 32f, 4f, 26f, Height - 8f);
+    private RectangleF StarButtonBounds => new(Width - 60f, 4f, 24f, Height - 8f);
 
     protected override void OnResize(EventArgs e)
     {
@@ -1593,16 +1754,18 @@ internal sealed class RoundedAddressPill : Control
         if (_input == null) return;
         int y = (Height - _input.PreferredHeight) / 2;
         _input.Location = new Point(36, Math.Max(6, y));
-        _input.Width = Math.Max(80, Width - 74);
+        _input.Width = Math.Max(80, Width - 102);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         bool overGo = GoButtonBounds.Contains(e.Location);
-        Cursor = overGo ? Cursors.Hand : Cursors.IBeam;
-        if (overGo != _goHovered)
+        bool overStar = StarButtonBounds.Contains(e.Location);
+        Cursor = (overGo || overStar) ? Cursors.Hand : Cursors.IBeam;
+        if (overGo != _goHovered || overStar != _starHovered)
         {
             _goHovered = overGo;
+            _starHovered = overStar;
             Invalidate();
         }
         base.OnMouseMove(e);
@@ -1610,9 +1773,10 @@ internal sealed class RoundedAddressPill : Control
 
     protected override void OnMouseLeave(EventArgs e)
     {
-        if (_goHovered)
+        if (_goHovered || _starHovered)
         {
             _goHovered = false;
+            _starHovered = false;
             Invalidate();
         }
         base.OnMouseLeave(e);
@@ -1622,7 +1786,11 @@ internal sealed class RoundedAddressPill : Control
     {
         if (e.Button == MouseButtons.Left)
         {
-            if (GoButtonBounds.Contains(e.Location))
+            if (StarButtonBounds.Contains(e.Location))
+            {
+                BookmarkToggled?.Invoke();
+            }
+            else if (GoButtonBounds.Contains(e.Location))
             {
                 NavigateRequested?.Invoke(_input.Text);
             }
@@ -1655,6 +1823,28 @@ internal sealed class RoundedAddressPill : Control
         {
             g.DrawEllipse(UiPalette.PenSearchIcon, lcx - 5f, lcy - 5f, 8.5f, 8.5f);
             g.DrawLine(UiPalette.PenSearchIcon, lcx + 2.2f, lcy + 2.2f, lcx + 5.2f, lcy + 5.2f);
+        }
+
+        // Bookmark Star Button inside URL pill
+        RectangleF starRect = StarButtonBounds;
+        float scx = starRect.X + starRect.Width / 2f;
+        float scy = starRect.Y + starRect.Height / 2f;
+        PointF[] starPts = new PointF[10];
+        for (int i = 0; i < 10; i++)
+        {
+            double angle = -Math.PI / 2 + i * Math.PI / 5;
+            float r = (i % 2 == 0) ? 6.2f : 2.8f;
+            starPts[i] = new PointF(scx + (float)(Math.Cos(angle) * r), scy + (float)(Math.Sin(angle) * r));
+        }
+        if (_isBookmarked)
+        {
+            using var goldBrush = new SolidBrush(Color.FromArgb(250, 204, 21));
+            g.FillPolygon(goldBrush, starPts);
+        }
+        else
+        {
+            using var starPen = new Pen(_starHovered ? Color.White : Color.FromArgb(132, 144, 168), 1.3f) { LineJoin = LineJoin.Round };
+            g.DrawPolygon(starPen, starPts);
         }
 
         RectangleF goRect = GoButtonBounds;
@@ -1807,6 +1997,7 @@ internal sealed class VeloWindow : Form
     private readonly VeloDownloadsPopover _downloadsPopover;
     private readonly VeloShieldPopover _shieldPopover;
     private readonly VeloOmniboxDropdown _omniboxDropdown;
+    private readonly VeloFindBar _findBar;
     private readonly Panel _contentContainer;
 
     private static readonly HttpClient SharedSuggestHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -1818,6 +2009,9 @@ internal sealed class VeloWindow : Form
         "open.spotify.com", "store.steampowered.com", "chatgpt.com"
     };
     private readonly List<string> _recentDomains = new();
+    private readonly List<string> _bookmarks = new();
+    private readonly Stack<string> _closedTabUrls = new();
+    private readonly bool _isIncognito;
     private readonly System.Windows.Forms.Timer _suggestDebounceTimer;
     private CancellationTokenSource? _suggestCts;
     private string _pendingSuggestQuery = string.Empty;
@@ -1842,9 +2036,10 @@ internal sealed class VeloWindow : Form
     private bool _wasMaximizedBeforeFullScreen;
     private Rectangle _restoreBounds = new(120, 70, 1420, 880);
 
-    public VeloWindow(Stopwatch startupWatch, string? initialUrl = null)
+    public VeloWindow(Stopwatch startupWatch, string? initialUrl = null, bool isIncognito = false)
     {
         _startupWatch = startupWatch;
+        _isIncognito = isIncognito;
         _initialUrl = string.IsNullOrWhiteSpace(initialUrl) ? "https://www.google.com/" : initialUrl;
 
         try
@@ -1856,8 +2051,9 @@ internal sealed class VeloWindow : Form
 
         _envBootTask = CreateVeloEnvironmentAsync();
         InitializeAdblockScriptletPayload();
+        LoadBookmarks();
 
-        Text = "Velo";
+        Text = _isIncognito ? "Velo Private" : "Velo";
         try
         {
             if (Application.ExecutablePath is string exePath && File.Exists(exePath))
@@ -1982,6 +2178,7 @@ internal sealed class VeloWindow : Form
         };
         _addressPill.QueryTextChanged += OnAddressBarQueryChanged;
         _addressPill.SuggestionMoveRequested += delta => _omniboxDropdown.MoveSelection(delta);
+        _addressPill.BookmarkToggled += ToggleCurrentPageBookmark;
         _addressPill.DismissSuggestionsRequested += () =>
         {
             if (!_omniboxDropdown.ClientRectangle.Contains(_omniboxDropdown.PointToClient(Cursor.Position)))
@@ -2053,6 +2250,20 @@ internal sealed class VeloWindow : Form
             await FetchGoogleSuggestionsAsync(_pendingSuggestQuery);
         };
 
+        _findBar = new VeloFindBar();
+        _findBar.FindRequested += (q, backward) =>
+        {
+            if (_activeTab?.View.CoreWebView2 == null || string.IsNullOrEmpty(q)) return;
+            string escaped = JsonSerializer.Serialize(q);
+            _ = _activeTab.View.CoreWebView2.ExecuteScriptAsync($"window.find({escaped}, false, {(backward ? "true" : "false")}, true, false, true, false);");
+        };
+        _findBar.CloseRequested += () =>
+        {
+            _findBar.Visible = false;
+            _activeTab?.View.Focus();
+        };
+
+        Controls.Add(_findBar);
         Controls.Add(_omniboxDropdown);
         Controls.Add(_downloadsPopover);
         Controls.Add(_shieldPopover);
@@ -2263,6 +2474,10 @@ internal sealed class VeloWindow : Form
             _omniboxDropdown.Top = _headerBar.Height + _toolbarPanel.Height + 2;
             _omniboxDropdown.Width = _addressPill.Width;
         }
+        if (_findBar != null && _findBar.Visible)
+        {
+            _findBar.Location = new Point(Width - _findBar.Width - 18, _headerBar.Height + _toolbarPanel.Height + 8);
+        }
     }
 
     private void Header_MouseDown(object? sender, MouseEventArgs e)
@@ -2388,6 +2603,12 @@ internal sealed class VeloWindow : Form
         }
         if (keyData == Keys.Escape)
         {
+            if (_findBar.Visible)
+            {
+                _findBar.Visible = false;
+                _activeTab?.View.Focus();
+                return true;
+            }
             if (_shieldPopover.Visible || _downloadsPopover.Visible)
             {
                 HideAllPopovers();
@@ -2396,6 +2617,68 @@ internal sealed class VeloWindow : Form
             if (_isFullScreen)
             {
                 SetFullScreenMode(false);
+                return true;
+            }
+        }
+        if (keyData == (Keys.Control | Keys.F))
+        {
+            _findBar.Location = new Point(Width - _findBar.Width - 18, _headerBar.Height + _toolbarPanel.Height + 8);
+            _findBar.OpenAndFocus();
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Shift | Keys.T))
+        {
+            if (_closedTabUrls.Count > 0)
+            {
+                _ = CreateNewTabAsync(_closedTabUrls.Pop());
+            }
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Shift | Keys.N))
+        {
+            var incog = new VeloWindow(Stopwatch.StartNew(), "https://www.google.com/", isIncognito: true);
+            incog.Show();
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Shift | Keys.P) && _activeTab?.View.CoreWebView2 != null)
+        {
+            _ = _activeTab.View.CoreWebView2.ExecuteScriptAsync("(() => { const v = document.querySelector('video'); if (v && document.pictureInPictureEnabled) { document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture().catch(()=>{}); } })();");
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Tab) && _tabs.Count > 1 && _activeTab != null)
+        {
+            int next = (_tabs.IndexOf(_activeTab) + 1) % _tabs.Count;
+            ActivateTab(_tabs[next]);
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Shift | Keys.Tab) && _tabs.Count > 1 && _activeTab != null)
+        {
+            int prev = (_tabs.IndexOf(_activeTab) - 1 + _tabs.Count) % _tabs.Count;
+            ActivateTab(_tabs[prev]);
+            return true;
+        }
+        if ((keyData & Keys.Control) == Keys.Control && (keyData & Keys.Shift) == 0)
+        {
+            Keys k = keyData & Keys.KeyCode;
+            if (k >= Keys.D1 && k <= Keys.D9 && _tabs.Count > 0)
+            {
+                int idx = (k == Keys.D9) ? _tabs.Count - 1 : Math.Min((int)(k - Keys.D1), _tabs.Count - 1);
+                ActivateTab(_tabs[idx]);
+                return true;
+            }
+            if ((k == Keys.Oemplus || k == Keys.Add) && _activeTab != null)
+            {
+                _activeTab.View.ZoomFactor = Math.Min(3.0, _activeTab.View.ZoomFactor + 0.1);
+                return true;
+            }
+            if ((k == Keys.OemMinus || k == Keys.Subtract) && _activeTab != null)
+            {
+                _activeTab.View.ZoomFactor = Math.Max(0.4, _activeTab.View.ZoomFactor - 0.1);
+                return true;
+            }
+            if (k == Keys.D0 && _activeTab != null)
+            {
+                _activeTab.View.ZoomFactor = 1.0;
                 return true;
             }
         }
@@ -2471,12 +2754,30 @@ internal sealed class VeloWindow : Form
 
         tabPill.TabSelected += (_, _) => ActivateTab(tab);
         tabPill.TabClosed += (_, _) => CloseTab(tab);
+        tabPill.MuteToggled += (_, _) =>
+        {
+            if (tab.View.CoreWebView2 != null)
+            {
+                tab.View.CoreWebView2.IsMuted = !tab.View.CoreWebView2.IsMuted;
+                tabPill.IsMutedTab = tab.View.CoreWebView2.IsMuted;
+                tabPill.Invalidate();
+            }
+        };
 
         _tabs.Add(tab);
         RebuildTabStripUI();
         ActivateTab(tab);
 
-        await webView.EnsureCoreWebView2Async(_webViewEnv);
+        if (_isIncognito)
+        {
+            CoreWebView2ControllerOptions ctrlOpts = _webViewEnv.CreateCoreWebView2ControllerOptions();
+            ctrlOpts.IsInPrivateModeEnabled = true;
+            await webView.EnsureCoreWebView2Async(_webViewEnv, ctrlOpts);
+        }
+        else
+        {
+            await webView.EnsureCoreWebView2Async(_webViewEnv);
+        }
 
         webView.CoreWebView2!.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
         ConfigureCoreWebView2ForVelo(tab);
@@ -2564,8 +2865,15 @@ internal sealed class VeloWindow : Form
             UpdateTabButtonLabel(tab);
             if (_activeTab == tab)
             {
-                Text = $"{tab.Title} — Velo";
+                Text = _isIncognito ? $"{tab.Title} — Velo Private" : $"{tab.Title} — Velo";
             }
+        };
+
+        core.IsDocumentPlayingAudioChanged += (_, _) =>
+        {
+            tab.TabPill.IsPlayingAudio = core.IsDocumentPlayingAudio;
+            tab.TabPill.IsMutedTab = core.IsMuted;
+            tab.TabPill.Invalidate();
         };
 
         core.SourceChanged += (_, _) =>
@@ -2573,7 +2881,7 @@ internal sealed class VeloWindow : Form
             tab.CurrentUrl = core.Source;
             string host = RustAdblockFfi.ExtractHostSpan(core.Source.AsSpan()).ToString();
             tab.FirstPartyHost = host;
-            if (!string.IsNullOrWhiteSpace(host))
+            if (!_isIncognito && !string.IsNullOrWhiteSpace(host))
             {
                 string cleanHost = host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host;
                 _recentDomains.RemoveAll(d => d.Equals(cleanHost, StringComparison.OrdinalIgnoreCase));
@@ -2586,6 +2894,7 @@ internal sealed class VeloWindow : Form
                 {
                     _addressPill.UrlText = core.Source;
                 }
+                _addressPill.SetBookmarked(_bookmarks.Contains(core.Source, StringComparer.OrdinalIgnoreCase));
                 _backBtn.Enabled = core.CanGoBack;
                 _forwardBtn.Enabled = core.CanGoForward;
             }
@@ -2880,7 +3189,8 @@ internal sealed class VeloWindow : Form
         _activeTab.TabPill.Invalidate();
 
         _addressPill.UrlText = _activeTab.CurrentUrl;
-        Text = $"{_activeTab.Title} — Velo";
+        _addressPill.SetBookmarked(_bookmarks.Contains(_activeTab.CurrentUrl, StringComparer.OrdinalIgnoreCase));
+        Text = _isIncognito ? $"{_activeTab.Title} — Velo Private" : $"{_activeTab.Title} — Velo";
 
         if (_activeTab.View.CoreWebView2 != null)
         {
@@ -2898,6 +3208,11 @@ internal sealed class VeloWindow : Form
         {
             tab.View.CoreWebView2?.Navigate("https://www.google.com/");
             return;
+        }
+
+        if (!_isIncognito && !string.IsNullOrWhiteSpace(tab.CurrentUrl))
+        {
+            _closedTabUrls.Push(tab.CurrentUrl);
         }
 
         int idx = _tabs.IndexOf(tab);
@@ -3131,10 +3446,64 @@ internal sealed class VeloWindow : Form
         _suggestDebounceTimer.Start();
     }
 
+    private static string BookmarksFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "VeloBrowser", "bookmarks.txt");
+
+    private void LoadBookmarks()
+    {
+        try
+        {
+            if (File.Exists(BookmarksFilePath))
+            {
+                foreach (string line in File.ReadAllLines(BookmarksFilePath))
+                {
+                    string trimmed = line.Trim();
+                    if (!string.IsNullOrEmpty(trimmed) && !_bookmarks.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                        _bookmarks.Add(trimmed);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void ToggleCurrentPageBookmark()
+    {
+        if (_activeTab == null || string.IsNullOrWhiteSpace(_activeTab.CurrentUrl)) return;
+        string url = _activeTab.CurrentUrl;
+        int idx = _bookmarks.FindIndex(b => b.Equals(url, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            _bookmarks.RemoveAt(idx);
+            _addressPill.SetBookmarked(false);
+        }
+        else
+        {
+            _bookmarks.Insert(0, url);
+            _addressPill.SetBookmarked(true);
+        }
+        try
+        {
+            string? dir = Path.GetDirectoryName(BookmarksFilePath);
+            if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllLines(BookmarksFilePath, _bookmarks);
+        }
+        catch { }
+    }
+
     private List<OmniboxSuggestion> BuildLocalSuggestions(string query)
     {
         var results = new List<OmniboxSuggestion>(8);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string bm in _bookmarks)
+        {
+            if (bm.Contains(query, StringComparison.OrdinalIgnoreCase) && seen.Add(bm))
+            {
+                results.Add(new OmniboxSuggestion { Text = bm, IsUrl = true, IsBookmark = true });
+                if (results.Count >= 2) break;
+            }
+        }
 
         foreach (string domain in _recentDomains)
         {

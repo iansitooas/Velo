@@ -603,7 +603,21 @@ static UBLOCK_ENGINE_SCRIPTLET: &str = r##"(() => {
         #player-ads,
         #cinematics,
         #cinematics-container,
-        ytd-watch-flexy #cinematics
+        ytd-watch-flexy #cinematics,
+        #onetrust-banner-sdk,
+        #onetrust-consent-sdk,
+        #CybotCookiebotDialog,
+        #CybotCookiebotDialogBodyUnderlay,
+        .cc-window,
+        .cc-banner,
+        #cookie-notice,
+        #cookie-law-info-bar,
+        .qc-cmp2-container,
+        #didomi-host,
+        div[id*="cookie-banner" i],
+        div[id*="cookie-consent" i],
+        div[class*="cookie-banner" i],
+        div[class*="cookie-consent" i]
         { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important; overflow: hidden !important; pointer-events: none !important; }
     `;
 
