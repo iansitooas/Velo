@@ -996,6 +996,7 @@ internal sealed class VeloShieldPopover : Control
     private bool _hoverDefaultBtn;
     private bool _hoverUpdateBtn;
     private bool _hoverIncognitoBtn;
+    private bool _hoverImportBtn;
 
     public long BlockedCount { get; set; }
     public int FrozenTabsCount { get; set; }
@@ -1010,10 +1011,11 @@ internal sealed class VeloShieldPopover : Control
     public event Action? SetDefaultBrowserRequested;
     public event Action? UpdateActionRequested;
     public event Action? IncognitoRequested;
+    public event Action? ImportDataRequested;
 
     public VeloShieldPopover()
     {
-        Size = new Size(296, 310);
+        Size = new Size(296, 348);
         Visible = false;
         Cursor = Cursors.Hand;
         SetStyle(ControlStyles.AllPaintingInWmPaint |
@@ -1027,6 +1029,7 @@ internal sealed class VeloShieldPopover : Control
     private Rectangle DefaultBtnBounds => new(16, 230, 108, 28);
     private Rectangle UpdateBtnBounds => new(132, 230, Width - 148, 28);
     private Rectangle IncognitoBtnBounds => new(16, 266, Width - 32, 30);
+    private Rectangle ImportBtnBounds => new(16, 304, Width - 32, 30);
 
     protected override void OnResize(EventArgs e)
     {
@@ -1061,12 +1064,14 @@ internal sealed class VeloShieldPopover : Control
         bool defHov = DefaultBtnBounds.Contains(e.Location);
         bool updHov = UpdateBtnBounds.Contains(e.Location);
         bool incHov = IncognitoBtnBounds.Contains(e.Location);
-        if (hov != _hoverSwatch || defHov != _hoverDefaultBtn || updHov != _hoverUpdateBtn || incHov != _hoverIncognitoBtn)
+        bool impHov = ImportBtnBounds.Contains(e.Location);
+        if (hov != _hoverSwatch || defHov != _hoverDefaultBtn || updHov != _hoverUpdateBtn || incHov != _hoverIncognitoBtn || impHov != _hoverImportBtn)
         {
             _hoverSwatch = hov;
             _hoverDefaultBtn = defHov;
             _hoverUpdateBtn = updHov;
             _hoverIncognitoBtn = incHov;
+            _hoverImportBtn = impHov;
             Invalidate();
         }
         base.OnMouseMove(e);
@@ -1078,6 +1083,7 @@ internal sealed class VeloShieldPopover : Control
         _hoverDefaultBtn = false;
         _hoverUpdateBtn = false;
         _hoverIncognitoBtn = false;
+        _hoverImportBtn = false;
         Invalidate();
         base.OnMouseLeave(e);
     }
@@ -1101,6 +1107,12 @@ internal sealed class VeloShieldPopover : Control
         if (IncognitoBtnBounds.Contains(e.Location))
         {
             IncognitoRequested?.Invoke();
+            return;
+        }
+
+        if (ImportBtnBounds.Contains(e.Location))
+        {
+            ImportDataRequested?.Invoke();
             return;
         }
 
@@ -1209,6 +1221,7 @@ internal sealed class VeloShieldPopover : Control
         VeloDownloadsPopover.DrawHeaderChip(g, DefaultBtnBounds, "Set Default", _hoverDefaultBtn, false);
         VeloDownloadsPopover.DrawHeaderChip(g, UpdateBtnBounds, UpdateStatusText, _hoverUpdateBtn, UpdateAvailable);
         VeloDownloadsPopover.DrawHeaderChip(g, IncognitoBtnBounds, "Nueva Ventana Privada (Incógnito)", _hoverIncognitoBtn, false);
+        VeloDownloadsPopover.DrawHeaderChip(g, ImportBtnBounds, "Importar datos (Chrome / Brave / Firefox)", _hoverImportBtn, false);
     }
 
     private static void DrawMetricCard(Graphics g, RectangleF bounds, string label, string value, SolidBrush valueBrush)
@@ -2522,6 +2535,11 @@ internal sealed class VeloWindow : Form
             var incog = new VeloWindow(Stopwatch.StartNew(), "https://www.google.com/", isIncognito: true);
             incog.Show();
         };
+        _shieldPopover.ImportDataRequested += () =>
+        {
+            HideAllPopovers();
+            OpenImportDataDialog();
+        };
         _shieldPopover.UpdateActionRequested += async () => await HandleUpdateActionAsync();
 
         _omniboxDropdown = new VeloOmniboxDropdown();
@@ -2585,6 +2603,115 @@ internal sealed class VeloWindow : Form
         _ramTrimTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
         _ramTrimTimer.Tick += (_, _) => NativeWin32.TrimEntireBrowserTreeWorkingSet();
         _ramTrimTimer.Start();
+    }
+
+    private void OpenImportDataDialog()
+    {
+        var browsers = VeloBrowserImporter.DetectBrowsers();
+        using var dlg = new Form
+        {
+            Text = "Importar datos a Velo",
+            Size = new Size(430, 355),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = Color.FromArgb(14, 17, 23),
+            ForeColor = Color.FromArgb(241, 245, 255)
+        };
+        dlg.Load += (_, _) => NativeWin32.ApplyModernDarkFrame(dlg.Handle, rounded: true);
+
+        var title = new Label
+        {
+            Text = "Importar marcadores y sitios frecuentes",
+            Font = UiPalette.FontTitleBold,
+            ForeColor = Color.FromArgb(110, 231, 183),
+            AutoSize = true,
+            Location = new Point(20, 18)
+        };
+        var sub = new Label
+        {
+            Text = "Elegí el navegador desde el cual querés traer tus datos:",
+            Font = UiPalette.FontSub,
+            ForeColor = Color.FromArgb(164, 176, 200),
+            AutoSize = true,
+            Location = new Point(20, 44)
+        };
+        var statusLbl = new Label
+        {
+            Text = "",
+            Font = UiPalette.FontChip,
+            ForeColor = Color.FromArgb(110, 231, 183),
+            AutoSize = false,
+            Size = new Size(375, 40),
+            Location = new Point(20, 268)
+        };
+
+        dlg.Controls.Add(title);
+        dlg.Controls.Add(sub);
+        dlg.Controls.Add(statusLbl);
+
+        void RunImport(string id, string displayName)
+        {
+            var (urls, domains) = VeloBrowserImporter.Import(id);
+            int addedBm = 0;
+            foreach (string u in urls)
+            {
+                if (!_bookmarks.Contains(u, StringComparer.OrdinalIgnoreCase))
+                {
+                    _bookmarks.Add(u);
+                    addedBm++;
+                }
+            }
+            int addedDom = 0;
+            foreach (string d in domains)
+            {
+                if (!_recentDomains.Contains(d, StringComparer.OrdinalIgnoreCase))
+                {
+                    _recentDomains.Add(d);
+                    addedDom++;
+                }
+            }
+            if (addedBm > 0)
+            {
+                try
+                {
+                    string? dir = Path.GetDirectoryName(BookmarksFilePath);
+                    if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllLines(BookmarksFilePath, _bookmarks);
+                }
+                catch { }
+                _bookmarksBar.Visible = true;
+                RebuildBookmarksBar();
+            }
+            statusLbl.Text = (addedBm > 0 || addedDom > 0)
+                ? $"✓ {displayName}: +{addedBm} marcadores y +{addedDom} sitios importados."
+                : $"No se encontraron datos nuevos en {displayName} (o ya estaban importados).";
+        }
+
+        int y = 76;
+        foreach (var (id, name, found) in browsers)
+        {
+            var btn = new Button
+            {
+                Text = found ? $"Importar desde {name}" : $"{name} (no detectado)",
+                Enabled = found,
+                Size = new Size(375, 36),
+                Location = new Point(20, y),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = found ? Color.FromArgb(24, 30, 44) : Color.FromArgb(18, 21, 28),
+                ForeColor = found ? Color.FromArgb(241, 245, 255) : Color.FromArgb(100, 112, 134),
+                Font = UiPalette.FontRowBold,
+                Cursor = found ? Cursors.Hand : Cursors.Default
+            };
+            btn.FlatAppearance.BorderColor = found ? Color.FromArgb(52, 64, 88) : Color.FromArgb(30, 36, 48);
+            string bid = id, bname = name;
+            btn.Click += (_, _) => RunImport(bid, bname);
+            dlg.Controls.Add(btn);
+            y += 44;
+        }
+
+        dlg.ShowDialog(this);
     }
 
     private static string ThemeFilePath => Path.Combine(
@@ -4362,6 +4489,194 @@ internal sealed class VeloWindow : Form
 
         var builder = new UriBuilder(uri) { Query = query.ToString() ?? string.Empty };
         return builder.Uri;
+    }
+}
+
+internal static class VeloBrowserImporter
+{
+    private static readonly string LocalApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private static readonly string RoamingApp = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+    public static List<(string Id, string Name, bool Found)> DetectBrowsers()
+    {
+        return new List<(string, string, bool)>
+        {
+            ("chrome",  "Google Chrome",   GetChromiumBookmarkFiles(@"Google\Chrome\User Data").Count > 0),
+            ("brave",   "Brave Browser",   GetChromiumBookmarkFiles(@"BraveSoftware\Brave-Browser\User Data").Count > 0),
+            ("firefox", "Mozilla Firefox", GetFirefoxBackupFiles().Count > 0),
+            ("edge",    "Microsoft Edge",  GetChromiumBookmarkFiles(@"Microsoft\Edge\User Data").Count > 0),
+        };
+    }
+
+    public static (List<string> Bookmarks, List<string> Domains) Import(string browserId)
+    {
+        var urls = new List<string>();
+        var domains = new List<string>();
+        var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenDom = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddUrl(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            if (!raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
+            if (seenUrls.Add(raw)) urls.Add(raw);
+            if (Uri.TryCreate(raw, UriKind.Absolute, out Uri? u) && !string.IsNullOrWhiteSpace(u.Host))
+            {
+                string h = u.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? u.Host[4..] : u.Host;
+                if (seenDom.Add(h)) domains.Add(h);
+            }
+        }
+
+        try
+        {
+            if (browserId == "firefox")
+            {
+                foreach (string lz4File in GetFirefoxBackupFiles())
+                {
+                    byte[]? jsonBytes = DecompressMozLz4(lz4File);
+                    if (jsonBytes == null) continue;
+                    using var doc = JsonDocument.Parse(jsonBytes);
+                    WalkFirefoxJson(doc.RootElement, AddUrl);
+                }
+            }
+            else
+            {
+                string sub = browserId switch
+                {
+                    "chrome" => @"Google\Chrome\User Data",
+                    "brave" => @"BraveSoftware\Brave-Browser\User Data",
+                    "edge" => @"Microsoft\Edge\User Data",
+                    _ => ""
+                };
+                if (!string.IsNullOrEmpty(sub))
+                {
+                    foreach (string bmFile in GetChromiumBookmarkFiles(sub))
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(bmFile, Encoding.UTF8));
+                        if (doc.RootElement.TryGetProperty("roots", out JsonElement roots))
+                        {
+                            foreach (JsonProperty prop in roots.EnumerateObject())
+                            {
+                                WalkChromiumJson(prop.Value, AddUrl);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        return (urls, domains);
+    }
+
+    private static List<string> GetChromiumBookmarkFiles(string relUserData)
+    {
+        var list = new List<string>();
+        string baseDir = Path.Combine(LocalApp, relUserData);
+        if (!Directory.Exists(baseDir)) return list;
+        foreach (string profile in new[] { "Default", "Profile 1", "Profile 2", "Profile 3" })
+        {
+            string p = Path.Combine(baseDir, profile, "Bookmarks");
+            if (File.Exists(p)) list.Add(p);
+        }
+        return list;
+    }
+
+    private static List<string> GetFirefoxBackupFiles()
+    {
+        var list = new List<string>();
+        string profilesDir = Path.Combine(RoamingApp, @"Mozilla\Firefox\Profiles");
+        if (!Directory.Exists(profilesDir)) return list;
+        foreach (string prof in Directory.GetDirectories(profilesDir))
+        {
+            string backups = Path.Combine(prof, "bookmarkbackups");
+            if (!Directory.Exists(backups)) continue;
+            string? newest = Directory.GetFiles(backups, "*.jsonlz4")
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+            if (newest != null) list.Add(newest);
+        }
+        return list;
+    }
+
+    private static void WalkChromiumJson(JsonElement node, Action<string?> addUrl)
+    {
+        if (node.ValueKind != JsonValueKind.Object) return;
+        if (node.TryGetProperty("url", out JsonElement urlEl) && urlEl.ValueKind == JsonValueKind.String)
+        {
+            addUrl(urlEl.GetString());
+        }
+        if (node.TryGetProperty("children", out JsonElement children) && children.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement child in children.EnumerateArray())
+                WalkChromiumJson(child, addUrl);
+        }
+    }
+
+    private static void WalkFirefoxJson(JsonElement node, Action<string?> addUrl)
+    {
+        if (node.ValueKind != JsonValueKind.Object) return;
+        if (node.TryGetProperty("uri", out JsonElement uriEl) && uriEl.ValueKind == JsonValueKind.String)
+        {
+            addUrl(uriEl.GetString());
+        }
+        if (node.TryGetProperty("children", out JsonElement children) && children.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement child in children.EnumerateArray())
+                WalkFirefoxJson(child, addUrl);
+        }
+    }
+
+    // Zero-dependency Mozilla mozLz40 block decompressor (for Firefox *.jsonlz4 bookmark backups)
+    private static byte[]? DecompressMozLz4(string path)
+    {
+        byte[] src = File.ReadAllBytes(path);
+        if (src.Length < 12) return null;
+        if (src[0] != (byte)'m' || src[1] != (byte)'o' || src[2] != (byte)'z' ||
+            src[3] != (byte)'L' || src[4] != (byte)'z' || src[5] != (byte)'4' ||
+            src[6] != (byte)'0' || src[7] != 0)
+            return null;
+
+        int dstLen = BitConverter.ToInt32(src, 8);
+        if (dstLen <= 0 || dstLen > 32 * 1024 * 1024) return null;
+
+        byte[] dst = new byte[dstLen];
+        int s = 12, d = 0;
+        while (s < src.Length && d < dstLen)
+        {
+            int token = src[s++];
+            int litLen = token >> 4;
+            if (litLen == 15)
+            {
+                int b;
+                do { if (s >= src.Length) break; b = src[s++]; litLen += b; } while (b == 255);
+            }
+            if (s + litLen > src.Length || d + litLen > dstLen) return null;
+            Buffer.BlockCopy(src, s, dst, d, litLen);
+            s += litLen;
+            d += litLen;
+            if (s >= src.Length || d >= dstLen) break;
+
+            if (s + 2 > src.Length) return null;
+            int offset = src[s] | (src[s + 1] << 8);
+            s += 2;
+            if (offset == 0 || offset > d) return null;
+
+            int matchLen = (token & 0x0F) + 4;
+            if ((token & 0x0F) == 15)
+            {
+                int b;
+                do { if (s >= src.Length) break; b = src[s++]; matchLen += b; } while (b == 255);
+            }
+            if (d + matchLen > dstLen) return null;
+            for (int i = 0; i < matchLen; i++)
+            {
+                dst[d] = dst[d - offset];
+                d++;
+            }
+        }
+        return dst;
     }
 }
 
