@@ -4149,11 +4149,14 @@ internal sealed class VeloWindow : Form
             if (File.Exists(LastSessionFilePath))
             {
                 string[] lines = File.ReadAllLines(LastSessionFilePath);
+                // Consume once so stale/old tabs never repeat across restarts
+                try { File.Delete(LastSessionFilePath); } catch { }
                 foreach (string raw in lines)
                 {
                     string u = raw.Trim();
-                    if (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                        u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    if ((u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                         u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
+                        !_lastSessionUrls.Contains(u, StringComparer.OrdinalIgnoreCase))
                     {
                         _lastSessionUrls.Add(u);
                     }
@@ -4337,11 +4340,19 @@ internal sealed class VeloWindow : Form
                     .Select(t => t.CurrentUrl)
                     .Where(u => !string.IsNullOrWhiteSpace(u) &&
                                 !u.Equals("https://www.google.com/", StringComparison.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Take(15)
                     .ToArray();
-                string? dir = Path.GetDirectoryName(LastSessionFilePath);
-                if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllLines(LastSessionFilePath, urls);
+                if (urls.Length > 0)
+                {
+                    string? dir = Path.GetDirectoryName(LastSessionFilePath);
+                    if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllLines(LastSessionFilePath, urls);
+                }
+                else if (File.Exists(LastSessionFilePath))
+                {
+                    File.Delete(LastSessionFilePath);
+                }
 
                 // Trim oversized disk cache (> 180 MB) without touching cookies/logins
                 string cacheDir = Path.Combine(
