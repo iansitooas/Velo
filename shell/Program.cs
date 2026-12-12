@@ -144,33 +144,33 @@ internal static class UiPalette
     public static readonly Font FontFile = new("Segoe UI Semibold", 8.8f, FontStyle.Regular);
     public static readonly Font FontSub = new("Segoe UI", 7.8f, FontStyle.Regular);
 
-    public static readonly SolidBrush BrushPopoverBg = new(Color.FromArgb(20, 24, 34));
-    public static readonly SolidBrush BrushAddressBg = new(Color.FromArgb(24, 28, 38));
-    public static readonly SolidBrush BrushTabActive = new(Color.FromArgb(30, 35, 48));
-    public static readonly SolidBrush BrushTabHover = new(Color.FromArgb(21, 25, 34));
-    public static readonly SolidBrush BrushTabIdle = new(Color.FromArgb(14, 17, 23));
-    public static readonly SolidBrush BrushCloseHover = new(Color.FromArgb(55, 65, 85));
+    public static readonly SolidBrush BrushPopoverBg = new(Color.FromArgb(43, 42, 51));
+    public static readonly SolidBrush BrushAddressBg = new(Color.FromArgb(28, 27, 34));
+    public static readonly SolidBrush BrushTabActive = new(Color.FromArgb(66, 65, 77));
+    public static readonly SolidBrush BrushTabHover = new(Color.FromArgb(43, 42, 51));
+    public static readonly SolidBrush BrushTabIdle = new(Color.FromArgb(28, 27, 34));
+    public static readonly SolidBrush BrushCloseHover = new(Color.FromArgb(88, 87, 102));
     public static readonly SolidBrush BrushFreezeDot = new(Color.FromArgb(56, 189, 248));
-    public static readonly SolidBrush BrushActiveDot = new(Color.FromArgb(99, 102, 241));
-    public static readonly SolidBrush BrushGoHover = new(Color.FromArgb(62, 78, 122));
-    public static readonly SolidBrush BrushGoIdle = new(Color.FromArgb(34, 40, 56));
-    public static readonly SolidBrush BrushRowHover = new(Color.FromArgb(30, 36, 50));
-    public static readonly SolidBrush BrushRowIdle = new(Color.FromArgb(25, 30, 42));
-    public static readonly SolidBrush BrushBarTrack = new(Color.FromArgb(15, 18, 26));
+    public static readonly SolidBrush BrushActiveDot = new(Color.FromArgb(0, 221, 255));
+    public static readonly SolidBrush BrushGoHover = new(Color.FromArgb(74, 73, 88));
+    public static readonly SolidBrush BrushGoIdle = new(Color.FromArgb(43, 42, 51));
+    public static readonly SolidBrush BrushRowHover = new(Color.FromArgb(66, 65, 77));
+    public static readonly SolidBrush BrushRowIdle = new(Color.FromArgb(52, 51, 62));
+    public static readonly SolidBrush BrushBarTrack = new(Color.FromArgb(28, 27, 34));
     public static readonly SolidBrush BrushBarDone = new(Color.FromArgb(110, 231, 183));
     public static readonly SolidBrush BrushBarError = new(Color.FromArgb(248, 113, 113));
-    public static readonly SolidBrush BrushBarActive = new(Color.FromArgb(56, 189, 248));
-    public static readonly SolidBrush BrushChipHover = new(Color.FromArgb(44, 54, 74));
-    public static readonly SolidBrush BrushChipIdle = new(Color.FromArgb(28, 34, 48));
-    public static readonly SolidBrush BrushChipActive = new(Color.FromArgb(38, 72, 64));
+    public static readonly SolidBrush BrushBarActive = new(Color.FromArgb(0, 221, 255));
+    public static readonly SolidBrush BrushChipHover = new(Color.FromArgb(82, 81, 96));
+    public static readonly SolidBrush BrushChipIdle = new(Color.FromArgb(56, 55, 66));
+    public static readonly SolidBrush BrushChipActive = new(Color.FromArgb(34, 78, 72));
 
-    public static readonly Pen PenPopoverBorder = new(Color.FromArgb(52, 64, 88), 1.2f);
-    public static readonly Pen PenDivider = new(Color.FromArgb(36, 43, 60), 1f);
-    public static readonly Pen PenTabBorderActive = new(Color.FromArgb(62, 74, 102), 1f);
-    public static readonly Pen PenTabBorderHover = new(Color.FromArgb(38, 44, 60), 1f);
-    public static readonly Pen PenTabBorderIdle = new(Color.FromArgb(22, 26, 36), 1f);
-    public static readonly Pen PenAddressFocus = new(Color.FromArgb(99, 122, 255), 1.6f);
-    public static readonly Pen PenAddressIdle = new(Color.FromArgb(44, 52, 70), 1.1f);
+    public static readonly Pen PenPopoverBorder = new(Color.FromArgb(82, 82, 94), 1.1f);
+    public static readonly Pen PenDivider = new(Color.FromArgb(62, 61, 72), 1f);
+    public static readonly Pen PenTabBorderActive = new(Color.FromArgb(92, 91, 104), 1f);
+    public static readonly Pen PenTabBorderHover = new(Color.FromArgb(58, 57, 68), 1f);
+    public static readonly Pen PenTabBorderIdle = new(Color.FromArgb(0, 0, 0, 0), 1f);
+    public static readonly Pen PenAddressFocus = new(Color.FromArgb(0, 221, 255), 1.7f);
+    public static readonly Pen PenAddressIdle = new(Color.FromArgb(66, 65, 77), 1f);
     public static readonly Pen PenShieldEmerald = new(Color.FromArgb(110, 231, 183), 1.75f) { LineJoin = LineJoin.Round };
     public static readonly Pen PenLockEmerald = new(Color.FromArgb(110, 231, 183), 1.5f) { LineJoin = LineJoin.Round };
     public static readonly Pen PenSearchIcon = new(Color.FromArgb(148, 163, 194), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
@@ -214,21 +214,24 @@ internal static class UiPalette
 
     public static void ApplyTheme(Color baseColor)
     {
-        Color header = Blend(baseColor, Color.Black, 0.25f);
-        Color surface = Blend(baseColor, Color.White, 0.08f);
-        Color activeTab = Blend(baseColor, Color.White, 0.14f);
-        Color hoverTab = Blend(baseColor, Color.White, 0.07f);
-        Color border = Blend(baseColor, Color.White, 0.22f);
+        Color header = Blend(baseColor, Color.Black, 0.34f);
+        Color addressRecess = Blend(baseColor, Color.Black, 0.30f);
+        Color activeTab = Blend(baseColor, Color.White, 0.11f);
+        Color hoverTab = Blend(baseColor, Color.White, 0.04f);
+        Color border = Blend(baseColor, Color.White, 0.18f);
 
-        BrushPopoverBg.Color = Blend(baseColor, Color.White, 0.05f);
-        BrushAddressBg.Color = surface;
+        BrushPopoverBg.Color = baseColor;
+        BrushAddressBg.Color = addressRecess;
         BrushTabActive.Color = activeTab;
         BrushTabHover.Color = hoverTab;
         BrushTabIdle.Color = header;
-        PenTabBorderActive.Color = border;
-        PenTabBorderHover.Color = Blend(baseColor, Color.White, 0.12f);
-        PenTabBorderIdle.Color = Blend(baseColor, Color.White, 0.05f);
+        BrushRowIdle.Color = Blend(baseColor, Color.White, 0.04f);
+        BrushRowHover.Color = activeTab;
+        PenTabBorderActive.Color = Blend(baseColor, Color.White, 0.22f);
+        PenTabBorderHover.Color = Blend(baseColor, Color.White, 0.08f);
+        PenTabBorderIdle.Color = Color.FromArgb(0, 0, 0, 0);
         PenAddressIdle.Color = border;
+        PenPopoverBorder.Color = Blend(baseColor, Color.White, 0.20f);
     }
 }
 
@@ -980,11 +983,11 @@ internal sealed class VeloShieldPopover : Control
 {
     private static readonly Color[] PresetColors =
     {
-        Color.FromArgb(13, 15, 21),   // Obsidian (Default)
-        Color.FromArgb(15, 23, 42),   // Midnight Cobalt
-        Color.FromArgb(24, 18, 43),   // Deep Amethyst
-        Color.FromArgb(12, 32, 28),   // Forest Emerald
-        Color.FromArgb(38, 16, 24),   // Dark Crimson
+        Color.FromArgb(43, 42, 51),   // Firefox Proton Dark (Default)
+        Color.FromArgb(24, 30, 48),   // Midnight Cobalt
+        Color.FromArgb(38, 28, 58),   // Deep Amethyst
+        Color.FromArgb(20, 42, 38),   // Forest Emerald
+        Color.FromArgb(48, 22, 32),   // Dark Crimson
     };
 
     private static readonly Font FontTinyLabel = new("Segoe UI Semibold", 7.2f, FontStyle.Bold);
@@ -1391,17 +1394,32 @@ internal sealed class RoundedTabPill : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        _cachedPill ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 1f, Width - 1f, Height - 2f), 10f);
+        // Floating Firefox Proton tab pill (rounded 8px, subtle elevation shadow on active)
+        _cachedPill ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 2f, Width - 2f, Height - 5f), 8f);
+
+        if (IsActiveTab)
+        {
+            using GraphicsPath shadowPath = UiGeometry.CreateRoundedRect(new RectangleF(1f, 3.5f, Width - 2f, Height - 5f), 8f);
+            using var shadowBrush = new SolidBrush(Color.FromArgb(55, 0, 0, 0));
+            g.FillPath(shadowBrush, shadowPath);
+        }
 
         SolidBrush bgBrush = IsActiveTab
             ? UiPalette.BrushTabActive
             : (_hovered ? UiPalette.BrushTabHover : UiPalette.BrushTabIdle);
         g.FillPath(bgBrush, _cachedPill);
 
-        Pen borderPen = IsActiveTab
-            ? UiPalette.PenTabBorderActive
-            : (_hovered ? UiPalette.PenTabBorderHover : UiPalette.PenTabBorderIdle);
-        g.DrawPath(borderPen, _cachedPill);
+        if (IsActiveTab || _hovered)
+        {
+            Pen borderPen = IsActiveTab ? UiPalette.PenTabBorderActive : UiPalette.PenTabBorderHover;
+            g.DrawPath(borderPen, _cachedPill);
+        }
+        else
+        {
+            // Subtle Firefox vertical tab divider on idle tabs
+            using var sepPen = new Pen(Color.FromArgb(45, 255, 255, 255), 1f);
+            g.DrawLine(sepPen, Width - 1f, 7f, Width - 1f, Height - 9f);
+        }
 
         float textLeft = 11f;
         if (IsFrozenTab)
@@ -2094,7 +2112,7 @@ internal sealed class RoundedAddressPill : Control
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
-        _cachedPill ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 15f);
+        _cachedPill ??= UiGeometry.CreateRoundedRect(new RectangleF(1f, 1f, Width - 2f, Height - 2f), 8f);
         g.FillPath(UiPalette.BrushAddressBg, _cachedPill);
         g.DrawPath(_focused ? UiPalette.PenAddressFocus : UiPalette.PenAddressIdle, _cachedPill);
 
@@ -2722,32 +2740,47 @@ internal sealed class VeloWindow : Form
     {
         try
         {
+            Color defaultProton = Color.FromArgb(43, 42, 51);
             if (File.Exists(ThemeFilePath))
             {
                 int argb = int.Parse(File.ReadAllText(ThemeFilePath).Trim());
-                ApplyAndSaveThemeColor(Color.FromArgb(argb), saveToDisk: false);
+                Color saved = Color.FromArgb(argb);
+                // Upgrade legacy dark default to Firefox Proton Dark seamlessly
+                if (saved.R == 13 && saved.G == 15 && saved.B == 21)
+                    ApplyAndSaveThemeColor(defaultProton, saveToDisk: true);
+                else
+                    ApplyAndSaveThemeColor(saved, saveToDisk: false);
+            }
+            else
+            {
+                ApplyAndSaveThemeColor(defaultProton, saveToDisk: false);
             }
         }
-        catch { }
+        catch { ApplyAndSaveThemeColor(Color.FromArgb(43, 42, 51), saveToDisk: false); }
     }
 
     private void ApplyAndSaveThemeColor(Color baseColor, bool saveToDisk = true)
     {
         UiPalette.ApplyTheme(baseColor);
 
-        Color header = UiPalette.Blend(baseColor, Color.Black, 0.25f);
+        Color header = UiPalette.Blend(baseColor, Color.Black, 0.34f);
         Color toolbar = baseColor;
-        Color btnBg = UiPalette.Blend(baseColor, Color.White, 0.06f);
         Color btnHover = UiPalette.Blend(baseColor, Color.White, 0.14f);
 
         BackColor = toolbar;
         _headerBar.BackColor = header;
         _toolbarPanel.BackColor = toolbar;
-        _contentContainer.BackColor = toolbar;
+        _bookmarksBar.BackColor = toolbar;
+        _contentContainer.BackColor = header;
 
-        foreach (VectorIconButton btn in new[] { _newTabBtn, _backBtn, _forwardBtn, _reloadBtn, _downloadsBtn, _shieldBtn })
+        // Flat Firefox Proton toolbar buttons (transparent at rest, subtle rounded hover)
+        _newTabBtn.NormalBg = header;
+        _newTabBtn.HoverBg = btnHover;
+        _newTabBtn.Invalidate();
+
+        foreach (VectorIconButton btn in new[] { _backBtn, _forwardBtn, _reloadBtn, _downloadsBtn, _shieldBtn })
         {
-            btn.NormalBg = btnBg;
+            btn.NormalBg = toolbar;
             btn.HoverBg = btnHover;
             btn.Invalidate();
         }
