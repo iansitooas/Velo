@@ -19,6 +19,7 @@ using System.IO.Pipes;
 using System.Linq;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -114,6 +115,7 @@ internal static class NativeWin32
         {
             if (compactGc)
             {
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
                 GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
             }
             using Process proc = Process.GetCurrentProcess();
@@ -181,6 +183,26 @@ internal static class UiPalette
     public static readonly SolidBrush BrushTextEmerald = new(Color.FromArgb(110, 231, 183));
     public static readonly SolidBrush BrushTextSky = new(Color.FromArgb(56, 189, 248));
     public static readonly SolidBrush BrushTextIndigo = new(Color.FromArgb(165, 180, 252));
+    public static readonly SolidBrush BrushTabShadow = new(Color.FromArgb(55, 0, 0, 0));
+    public static readonly SolidBrush BrushBadgeBg = new(Color.FromArgb(34, 42, 60));
+    public static readonly SolidBrush BrushDownloadGlow = new(Color.FromArgb(26, 0, 221, 255));
+    public static readonly SolidBrush BrushShieldGlow = new(Color.FromArgb(24, 110, 231, 183));
+    public static readonly SolidBrush BrushGoldStar = new(Color.FromArgb(250, 204, 21));
+    public static readonly SolidBrush BrushToastBtn = new(Color.FromArgb(0, 221, 255));
+    public static readonly SolidBrush BrushToastBtnHover = new(Color.FromArgb(64, 234, 255));
+    public static readonly SolidBrush BrushDarkText = new(Color.FromArgb(22, 22, 28));
+
+    public static readonly Pen PenTabSeparator = new(Color.FromArgb(45, 255, 255, 255), 1f);
+    public static readonly Pen PenDownloadCyan = new(Color.FromArgb(0, 221, 255), 1.75f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+    public static readonly Pen PenActionIcon = new(Color.FromArgb(196, 204, 224), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+    public static readonly Pen PenCloseIdle = new(Color.FromArgb(148, 158, 180), 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+    public static readonly Pen PenCloseHover = new(Color.White, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+    public static readonly Pen PenSpeakerMuted = new(Color.FromArgb(248, 113, 113), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+    public static readonly Pen PenSpeakerActive = new(Color.FromArgb(110, 231, 183), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+    public static readonly Pen PenStarIdle = new(Color.FromArgb(132, 144, 168), 1.3f) { LineJoin = LineJoin.Round };
+    public static readonly Pen PenStarHover = new(Color.White, 1.3f) { LineJoin = LineJoin.Round };
+    public static readonly Pen PenArrowIdle = new(Color.FromArgb(180, 192, 220), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+    public static readonly Pen PenArrowHover = new(Color.White, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
 
     public static readonly StringFormat FormatLeftEllipsis = new()
     {
@@ -335,6 +357,12 @@ internal static class UiGeometry
         if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
         if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024.0):F1} MB";
         return $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB";
+    }
+
+    public static Region CreateRoundedRegion(RectangleF bounds, float radius)
+    {
+        using GraphicsPath path = CreateRoundedRect(bounds, radius);
+        return new Region(path);
     }
 }
 
@@ -591,11 +619,20 @@ internal sealed class VeloDownloadEntry
     public long BytesReceived { get; set; }
     public long TotalBytes { get; set; }
     public long LastPaintTick { get; set; }
+    public long StartTick { get; set; }
+    public double SpeedBytesPerSec { get; set; }
     public CoreWebView2DownloadState State { get; set; } = CoreWebView2DownloadState.InProgress;
     public CoreWebView2DownloadOperation? Operation { get; set; }
 }
 
-// Modern Floating Rounded Downloads Manager Popover (30 FPS throttled + Double-Click to launch)
+internal sealed class SavedDownloadRecord
+{
+    public string FileName { get; set; } = string.Empty;
+    public string ResultFilePath { get; set; } = string.Empty;
+    public long BytesReceived { get; set; }
+}
+
+// Modern Floating Rounded Downloads Manager Popover (30 FPS throttled, persistent, live speed, zero GDI+ leaks)
 internal sealed class VeloDownloadsPopover : Control
 {
     private static readonly Font FontExtBadge = new("Segoe UI Semibold", 6.8f, FontStyle.Bold);
@@ -605,22 +642,75 @@ internal sealed class VeloDownloadsPopover : Control
     private bool _hoverActionBtn;
     private bool _hoverOpenFolderHeader;
     private bool _hoverClearHeader;
+    private readonly bool _persistToDisk;
 
     public event Action? ActiveDownloadsStateChanged;
 
-    public VeloDownloadsPopover()
+    private static string DownloadsHistoryPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "VeloBrowser", "downloads.json");
+
+    public VeloDownloadsPopover(bool persistToDisk = true)
     {
-        Size = new Size(368, 126);
+        _persistToDisk = persistToDisk;
+        Size = new Size(384, 128);
         Visible = false;
         Cursor = Cursors.Hand;
         SetStyle(ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.UserPaint |
                  ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.ResizeRedraw, true);
-        BackColor = Color.FromArgb(13, 15, 21);
+        BackColor = UiPalette.BrushPopoverBg.Color;
+        if (_persistToDisk) LoadSavedDownloads();
     }
 
     public bool HasActiveDownloads => _entries.Any(e => e.State == CoreWebView2DownloadState.InProgress);
+
+    private void LoadSavedDownloads()
+    {
+        try
+        {
+            if (!File.Exists(DownloadsHistoryPath)) return;
+            var saved = JsonSerializer.Deserialize<List<SavedDownloadRecord>>(File.ReadAllText(DownloadsHistoryPath));
+            if (saved == null) return;
+            foreach (var rec in saved.Take(7))
+            {
+                if (string.IsNullOrWhiteSpace(rec.ResultFilePath)) continue;
+                _entries.Add(new VeloDownloadEntry
+                {
+                    FileName = string.IsNullOrWhiteSpace(rec.FileName) ? Path.GetFileName(rec.ResultFilePath) : rec.FileName,
+                    ResultFilePath = rec.ResultFilePath,
+                    BytesReceived = rec.BytesReceived,
+                    TotalBytes = rec.BytesReceived,
+                    State = CoreWebView2DownloadState.Completed
+                });
+            }
+            UpdateDynamicHeight();
+        }
+        catch { }
+    }
+
+    private void SaveCompletedDownloads()
+    {
+        if (!_persistToDisk) return;
+        try
+        {
+            var records = _entries
+                .Where(x => x.State == CoreWebView2DownloadState.Completed && !string.IsNullOrWhiteSpace(x.ResultFilePath))
+                .Take(10)
+                .Select(x => new SavedDownloadRecord
+                {
+                    FileName = x.FileName,
+                    ResultFilePath = x.ResultFilePath,
+                    BytesReceived = x.BytesReceived
+                })
+                .ToList();
+            string? dir = Path.GetDirectoryName(DownloadsHistoryPath);
+            if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(DownloadsHistoryPath, JsonSerializer.Serialize(records));
+        }
+        catch { }
+    }
 
     protected override void OnResize(EventArgs e)
     {
@@ -628,7 +718,7 @@ internal sealed class VeloDownloadsPopover : Control
         _cachedCard?.Dispose();
         _cachedCard = null;
         Region?.Dispose();
-        Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
+        Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
     }
 
     protected override void Dispose(bool disposing)
@@ -643,45 +733,80 @@ internal sealed class VeloDownloadsPopover : Control
 
     public void TrackDownload(CoreWebView2DownloadOperation op, string resultPath)
     {
+        long nowTick = Environment.TickCount64;
         var entry = new VeloDownloadEntry
         {
             FileName = Path.GetFileName(resultPath),
             ResultFilePath = resultPath,
             BytesReceived = op.BytesReceived,
             TotalBytes = (long)(op.TotalBytesToReceive ?? 0),
+            StartTick = nowTick,
+            LastPaintTick = nowTick,
             State = op.State,
             Operation = op
         };
 
         _entries.Insert(0, entry);
-        if (_entries.Count > 5)
+        // Cap visible list to 7 items, never evicting active InProgress downloads
+        while (_entries.Count > 7)
         {
-            _entries.RemoveAt(_entries.Count - 1);
+            int removeIdx = _entries.FindLastIndex(x => x.State != CoreWebView2DownloadState.InProgress);
+            if (removeIdx < 0) break;
+            _entries.RemoveAt(removeIdx);
         }
 
         UpdateDynamicHeight();
 
+        void SafeUi(Action action)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired) BeginInvoke(action);
+            else action();
+        }
+
         op.BytesReceivedChanged += (_, _) =>
         {
-            entry.BytesReceived = op.BytesReceived;
-            entry.TotalBytes = (long)(op.TotalBytesToReceive ?? 0);
-            if (Visible)
+            long received = op.BytesReceived;
+            long total = (long)(op.TotalBytesToReceive ?? 0);
+            long tick = Environment.TickCount64;
+            double elapsedSec = Math.Max(0.15, (tick - entry.StartTick) / 1000.0);
+            double speed = received / elapsedSec;
+
+            SafeUi(() =>
             {
-                long now = Environment.TickCount64;
-                if (now - entry.LastPaintTick >= 33)
+                entry.BytesReceived = received;
+                entry.TotalBytes = total;
+                entry.SpeedBytesPerSec = speed;
+                if (Visible && tick - entry.LastPaintTick >= 50)
                 {
-                    entry.LastPaintTick = now;
+                    entry.LastPaintTick = tick;
                     Invalidate();
                 }
-            }
+            });
         };
 
         op.StateChanged += (_, _) =>
         {
-            entry.State = op.State;
-            entry.BytesReceived = op.BytesReceived;
-            ActiveDownloadsStateChanged?.Invoke();
-            if (Visible) Invalidate();
+            CoreWebView2DownloadState st = op.State;
+            long received = op.BytesReceived;
+            long total = (long)(op.TotalBytesToReceive ?? 0);
+
+            SafeUi(() =>
+            {
+                entry.State = st;
+                entry.BytesReceived = received;
+                if (total > 0) entry.TotalBytes = total;
+                if (st != CoreWebView2DownloadState.InProgress)
+                {
+                    // Release COM reference immediately to free memory
+                    entry.Operation = null;
+                    entry.SpeedBytesPerSec = 0;
+                    if (st == CoreWebView2DownloadState.Completed)
+                        SaveCompletedDownloads();
+                }
+                ActiveDownloadsStateChanged?.Invoke();
+                if (Visible) Invalidate();
+            });
         };
 
         ActiveDownloadsStateChanged?.Invoke();
@@ -691,19 +816,19 @@ internal sealed class VeloDownloadsPopover : Control
     private void UpdateDynamicHeight()
     {
         int count = Math.Max(1, _entries.Count);
-        int newH = _entries.Count == 0 ? 126 : 56 + count * 66 + 8;
+        int newH = _entries.Count == 0 ? 128 : 56 + count * 66 + 8;
         if (Height != newH)
         {
             Height = newH;
             _cachedCard?.Dispose();
             _cachedCard = null;
             Region?.Dispose();
-            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
+            Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
         }
     }
 
-    private Rectangle OpenFolderHeaderBounds => new(Width - 122, 13, 62, 24);
-    private Rectangle ClearHeaderBounds => new(Width - 54, 13, 40, 24);
+    private Rectangle OpenFolderHeaderBounds => new(Width - 138, 12, 66, 24);
+    private Rectangle ClearHeaderBounds => new(Width - 66, 12, 52, 24);
     private Rectangle GetRowBounds(int index) => new(14, 52 + index * 66, Width - 28, 58);
     private Rectangle GetRowActionBounds(int index) => new(Width - 48, 68 + index * 66, 26, 26);
 
@@ -756,8 +881,13 @@ internal sealed class VeloDownloadsPopover : Control
                 continue;
 
             VeloDownloadEntry entry = _entries[i];
-            if (entry.State == CoreWebView2DownloadState.Completed && File.Exists(entry.ResultFilePath))
+            if (entry.State == CoreWebView2DownloadState.Completed)
             {
+                if (!File.Exists(entry.ResultFilePath))
+                {
+                    Invalidate();
+                    return;
+                }
                 string ext = Path.GetExtension(entry.ResultFilePath).ToLowerInvariant();
                 bool isExec = ext is ".exe" or ".msi" or ".bat" or ".cmd" or ".ps1" or ".vbs" or ".scr" or ".com";
                 if (isExec)
@@ -793,6 +923,7 @@ internal sealed class VeloDownloadsPopover : Control
         if (ClearHeaderBounds.Contains(e.Location))
         {
             _entries.RemoveAll(x => x.State != CoreWebView2DownloadState.InProgress);
+            SaveCompletedDownloads();
             UpdateDynamicHeight();
             Invalidate();
             return;
@@ -808,6 +939,7 @@ internal sealed class VeloDownloadsPopover : Control
                 if (entry.State == CoreWebView2DownloadState.InProgress)
                 {
                     try { entry.Operation?.Cancel(); } catch { }
+                    entry.Operation = null;
                     entry.State = CoreWebView2DownloadState.Interrupted;
                     ActiveDownloadsStateChanged?.Invoke();
                     Invalidate();
@@ -845,35 +977,29 @@ internal sealed class VeloDownloadsPopover : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 16f);
-        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f);
+        if (Region == null) Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
         g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
 
         float dx = 24f;
-        float dy = 25f;
-        using (var glow = new SolidBrush(Color.FromArgb(26, 56, 189, 248)))
-        {
-            g.FillEllipse(glow, dx - 12f, dy - 12f, 24f, 24f);
-        }
-        using (var dlPen = new Pen(Color.FromArgb(56, 189, 248), 1.75f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-        {
-            g.DrawLine(dlPen, dx, dy - 5.5f, dx, dy + 2.5f);
-            g.DrawLines(dlPen, new[] { new PointF(dx - 3.5f, dy - 0.8f), new PointF(dx, dy + 2.8f), new PointF(dx + 3.5f, dy - 0.8f) });
-            g.DrawLine(dlPen, dx - 5f, dy + 5.5f, dx + 5f, dy + 5.5f);
-        }
+        float dy = 24f;
+        g.FillEllipse(UiPalette.BrushDownloadGlow, dx - 12f, dy - 12f, 24f, 24f);
+        g.DrawLine(UiPalette.PenDownloadCyan, dx, dy - 5.5f, dx, dy + 2.5f);
+        g.DrawLines(UiPalette.PenDownloadCyan, new[] { new PointF(dx - 3.5f, dy - 0.8f), new PointF(dx, dy + 2.8f), new PointF(dx + 3.5f, dy - 0.8f) });
+        g.DrawLine(UiPalette.PenDownloadCyan, dx - 5f, dy + 5.5f, dx + 5f, dy + 5.5f);
 
-        g.DrawString("Downloads", UiPalette.FontTitleBold, UiPalette.BrushTextPrimary, new RectangleF(42, 13, 140, 24), UiPalette.FormatLeftEllipsis);
+        g.DrawString("Descargas", UiPalette.FontTitleBold, UiPalette.BrushTextPrimary, new RectangleF(42, 12, 150, 24), UiPalette.FormatLeftEllipsis);
 
-        DrawHeaderChip(g, OpenFolderHeaderBounds, "Folder", _hoverOpenFolderHeader, false);
-        DrawHeaderChip(g, ClearHeaderBounds, "Clear", _hoverClearHeader, false);
+        DrawHeaderChip(g, OpenFolderHeaderBounds, "Carpeta", _hoverOpenFolderHeader, false);
+        DrawHeaderChip(g, ClearHeaderBounds, "Limpiar", _hoverClearHeader, false);
 
         g.DrawLine(UiPalette.PenDivider, 14, 44, Width - 14, 44);
 
         if (_entries.Count == 0)
         {
             g.DrawString(
-                "No downloads yet · Ctrl+J",
+                "Sin descargas recientes · Ctrl+J",
                 UiPalette.FontRowRegular,
                 UiPalette.BrushTextSubtle,
                 new RectangleF(0, 48, Width, Height - 52),
@@ -885,7 +1011,7 @@ internal sealed class VeloDownloadsPopover : Control
         {
             VeloDownloadEntry item = _entries[i];
             Rectangle rowRect = GetRowBounds(i);
-            using GraphicsPath rowPath = UiGeometry.CreateRoundedRect(rowRect, 11f);
+            using GraphicsPath rowPath = UiGeometry.CreateRoundedRect(rowRect, 10f);
 
             g.FillPath(i == _hoveredIndex ? UiPalette.BrushRowHover : UiPalette.BrushRowIdle, rowPath);
             g.DrawPath(UiPalette.PenDivider, rowPath);
@@ -895,10 +1021,9 @@ internal sealed class VeloDownloadsPopover : Control
             if (ext.Length > 4) ext = ext[..4];
 
             var badgeRect = new RectangleF(rowRect.X + 10, rowRect.Y + 12, 34, 34);
-            using (GraphicsPath bp = UiGeometry.CreateRoundedRect(badgeRect, 9f))
-            using (var badgeBg = new SolidBrush(Color.FromArgb(34, 42, 60)))
+            using (GraphicsPath bp = UiGeometry.CreateRoundedRect(badgeRect, 8f))
             {
-                g.FillPath(badgeBg, bp);
+                g.FillPath(UiPalette.BrushBadgeBg, bp);
             }
             SolidBrush extBrush = (ext == "EXE" || ext == "MSI")
                 ? UiPalette.BrushTextSky
@@ -914,13 +1039,14 @@ internal sealed class VeloDownloadsPopover : Control
                 g.FillPath(UiPalette.BrushBarTrack, barBgPath);
             }
 
+            bool fileMissing = item.State == CoreWebView2DownloadState.Completed && !File.Exists(item.ResultFilePath);
             float ratio = item.State == CoreWebView2DownloadState.Completed
                 ? 1f
                 : (item.TotalBytes > 0 ? Math.Clamp((float)item.BytesReceived / item.TotalBytes, 0.04f, 1f) : 0.35f);
 
-            SolidBrush barBrush = item.State == CoreWebView2DownloadState.Completed
-                ? UiPalette.BrushBarDone
-                : (item.State == CoreWebView2DownloadState.Interrupted ? UiPalette.BrushBarError : UiPalette.BrushBarActive);
+            SolidBrush barBrush = fileMissing || item.State == CoreWebView2DownloadState.Interrupted
+                ? UiPalette.BrushBarError
+                : (item.State == CoreWebView2DownloadState.Completed ? UiPalette.BrushBarDone : UiPalette.BrushBarActive);
 
             var fillRect = new RectangleF(barBgRect.X, barBgRect.Y, Math.Max(6f, barBgRect.Width * ratio), barBgRect.Height);
             using (GraphicsPath fillPath = UiGeometry.CreateRoundedRect(fillRect, 2.5f))
@@ -928,13 +1054,16 @@ internal sealed class VeloDownloadsPopover : Control
                 g.FillPath(barBrush, fillPath);
             }
 
+            string speedStr = item.SpeedBytesPerSec >= 1024 ? $" · {UiGeometry.FormatBytes((long)item.SpeedBytesPerSec)}/s" : "";
             string statusText = item.State switch
             {
-                CoreWebView2DownloadState.Completed => $"{UiGeometry.FormatBytes(item.BytesReceived)} · Double-click to open",
-                CoreWebView2DownloadState.Interrupted => "Canceled / Interrupted",
+                CoreWebView2DownloadState.Completed => fileMissing
+                    ? "Archivo movido o eliminado"
+                    : $"{UiGeometry.FormatBytes(item.BytesReceived)} · Doble clic para abrir",
+                CoreWebView2DownloadState.Interrupted => "Cancelada / Interrumpida",
                 _ => item.TotalBytes > 0
-                    ? $"{UiGeometry.FormatBytes(item.BytesReceived)} / {UiGeometry.FormatBytes(item.TotalBytes)} ({(int)(ratio * 100)}%)"
-                    : $"{UiGeometry.FormatBytes(item.BytesReceived)} · Downloading..."
+                    ? $"{UiGeometry.FormatBytes(item.BytesReceived)} / {UiGeometry.FormatBytes(item.TotalBytes)} ({(int)(ratio * 100)}%){speedStr}"
+                    : $"{UiGeometry.FormatBytes(item.BytesReceived)}{speedStr}"
             };
 
             var subRect = new RectangleF(rowRect.X + 52, rowRect.Y + 37, rowRect.Width - 92, 16);
@@ -948,22 +1077,16 @@ internal sealed class VeloDownloadsPopover : Control
 
             float acx = actRect.X + actRect.Width / 2f;
             float acy = actRect.Y + actRect.Height / 2f;
-            using var actPen = new Pen(Color.FromArgb(190, 202, 226), 1.5f)
-            {
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round,
-                LineJoin = LineJoin.Round
-            };
 
             if (item.State == CoreWebView2DownloadState.InProgress)
             {
-                g.DrawLine(actPen, acx - 3.5f, acy - 3.5f, acx + 3.5f, acy + 3.5f);
-                g.DrawLine(actPen, acx + 3.5f, acy - 3.5f, acx - 3.5f, acy + 3.5f);
+                g.DrawLine(UiPalette.PenActionIcon, acx - 3.5f, acy - 3.5f, acx + 3.5f, acy + 3.5f);
+                g.DrawLine(UiPalette.PenActionIcon, acx + 3.5f, acy - 3.5f, acx - 3.5f, acy + 3.5f);
             }
-            else
+            else if (!fileMissing)
             {
-                g.DrawRectangle(actPen, acx - 5f, acy - 3f, 10f, 7f);
-                g.DrawLine(actPen, acx - 5f, acy - 4.5f, acx - 1f, acy - 4.5f);
+                g.DrawRectangle(UiPalette.PenActionIcon, acx - 5f, acy - 3f, 10f, 7f);
+                g.DrawLine(UiPalette.PenActionIcon, acx - 5f, acy - 4.5f, acx - 1f, acy - 4.5f);
             }
         }
     }
@@ -1025,7 +1148,7 @@ internal sealed class VeloShieldPopover : Control
                  ControlStyles.UserPaint |
                  ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.ResizeRedraw, true);
-        BackColor = Color.FromArgb(13, 15, 21);
+        BackColor = UiPalette.BrushPopoverBg.Color;
     }
 
     private RectangleF GetSwatchBounds(int index) => new(20f + index * 44f, 192f, 26f, 26f);
@@ -1040,7 +1163,7 @@ internal sealed class VeloShieldPopover : Control
         _cachedCard?.Dispose();
         _cachedCard = null;
         Region?.Dispose();
-        Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
+        Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
     }
 
     protected override void Dispose(bool disposing)
@@ -1151,18 +1274,15 @@ internal sealed class VeloShieldPopover : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 16f);
-        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f);
+        if (Region == null) Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
         g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
 
         // Header: Shield Emblem + Title + Version Pill
         float sx = 24f;
         float sy = 25f;
-        using (var shieldGlow = new SolidBrush(Color.FromArgb(24, 110, 231, 183)))
-        {
-            g.FillEllipse(shieldGlow, sx - 12f, sy - 12f, 24f, 24f);
-        }
+        g.FillEllipse(UiPalette.BrushShieldGlow, sx - 12f, sy - 12f, 24f, 24f);
         g.DrawPolygon(UiPalette.PenShieldEmerald, new[]
         {
             new PointF(sx, sy - 6.5f),
@@ -1264,7 +1384,7 @@ internal sealed class VeloTabTooltip : Control
         StatusText = isFrozen ? "❄️ Frozen (0% CPU)" : (isPlayingAudio ? "🔊 Playing Audio" : "Active");
         Location = screenAlignedLoc;
         if (Region == null)
-            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 11f));
+            Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 11f);
         Visible = true;
         BringToFront();
         Invalidate();
@@ -1289,6 +1409,169 @@ internal sealed class VeloTabTooltip : Control
         g.DrawString(TabTitle, UiPalette.FontChip, UiPalette.BrushTextPrimary, new RectangleF(10, 6, Width - 20, 17), UiPalette.FormatLeftEllipsis);
         g.DrawString(RamText, UiPalette.FontSub, UiPalette.BrushTextEmerald, new RectangleF(10, 24, 96, 16), UiPalette.FormatLeftEllipsis);
         g.DrawString(StatusText, UiPalette.FontSub, UiPalette.BrushTextSky, new RectangleF(104, 24, Width - 114, 16), UiPalette.FormatRight);
+    }
+}
+
+// Sleek Firefox Proton Dark floating toast for restoring previous session tabs (hover-pauses auto-dismiss)
+internal sealed class VeloRestoreToast : Control
+{
+    private const int DurationMs = 12_000;
+    private const int TickIntervalMs = 50;
+
+    private readonly System.Windows.Forms.Timer _timer;
+    private readonly int _tabCount;
+    private int _remainingMs = DurationMs;
+    private GraphicsPath? _cachedCard;
+    private GraphicsPath? _cachedRestoreBtn;
+    private bool _hoverRestore;
+    private bool _hoverClose;
+    private bool _mouseInside;
+
+    public event Action? RestoreClicked;
+    public event Action? Dismissed;
+
+    private Rectangle RestoreBtnBounds => new(Width - 134, 17, 88, 30);
+    private Rectangle CloseBtnBounds => new(Width - 38, 19, 26, 26);
+
+    public VeloRestoreToast(int tabCount)
+    {
+        _tabCount = tabCount;
+        Size = new Size(396, 66);
+        Cursor = Cursors.Hand;
+        Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = UiPalette.BrushPopoverBg.Color;
+        Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
+
+        _timer = new System.Windows.Forms.Timer { Interval = TickIntervalMs };
+        _timer.Tick += (_, _) =>
+        {
+            if (_mouseInside) return;
+            _remainingMs -= TickIntervalMs;
+            if (_remainingMs <= 0)
+            {
+                _timer.Stop();
+                Dismissed?.Invoke();
+            }
+            else
+            {
+                Invalidate(new Rectangle(0, Height - 6, Width, 6));
+            }
+        };
+        _timer.Start();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _timer.Stop();
+            _timer.Dispose();
+            _cachedCard?.Dispose();
+            _cachedRestoreBtn?.Dispose();
+            Region?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _mouseInside = true;
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool hr = RestoreBtnBounds.Contains(e.Location);
+        bool hc = CloseBtnBounds.Contains(e.Location);
+        if (hr != _hoverRestore || hc != _hoverClose)
+        {
+            _hoverRestore = hr;
+            _hoverClose = hc;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _mouseInside = false;
+        if (_hoverRestore || _hoverClose)
+        {
+            _hoverRestore = false;
+            _hoverClose = false;
+            Invalidate();
+        }
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            if (RestoreBtnBounds.Contains(e.Location))
+            {
+                _timer.Stop();
+                RestoreClicked?.Invoke();
+                return;
+            }
+            if (CloseBtnBounds.Contains(e.Location))
+            {
+                _timer.Stop();
+                Dismissed?.Invoke();
+                return;
+            }
+        }
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f);
+        g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+
+        // Circular cyan history/restore icon on the left
+        float ix = 28f, iy = 31f;
+        g.FillEllipse(UiPalette.BrushDownloadGlow, ix - 15f, iy - 15f, 30f, 30f);
+        g.DrawArc(UiPalette.PenDownloadCyan, ix - 7f, iy - 7f, 14f, 14f, 45f, 275f);
+        g.DrawLine(UiPalette.PenDownloadCyan, ix, iy - 4f, ix, iy + 0.5f);
+        g.DrawLine(UiPalette.PenDownloadCyan, ix, iy + 0.5f, ix + 3.2f, iy + 2.2f);
+
+        // Title + Subtitle
+        string title = "¿Restaurar sesión anterior?";
+        string sub = _tabCount == 1 ? "1 pestaña guardada" : $"{_tabCount} pestañas guardadas";
+        g.DrawString(title, UiPalette.FontRowBold, UiPalette.BrushTextPrimary, new RectangleF(52, 13, 200, 19), UiPalette.FormatLeftEllipsis);
+        g.DrawString(sub, UiPalette.FontSub, UiPalette.BrushTextMuted, new RectangleF(52, 33, 200, 16), UiPalette.FormatLeftEllipsis);
+
+        // Rounded "Restaurar" button
+        _cachedRestoreBtn ??= UiGeometry.CreateRoundedRect(RestoreBtnBounds, 9f);
+        g.FillPath(_hoverRestore ? UiPalette.BrushToastBtnHover : UiPalette.BrushToastBtn, _cachedRestoreBtn);
+        g.DrawString("Restaurar", UiPalette.FontChip, UiPalette.BrushDarkText, RestoreBtnBounds, UiPalette.FormatCenter);
+
+        // Circular Close button
+        if (_hoverClose) g.FillEllipse(UiPalette.BrushCloseHover, CloseBtnBounds);
+        float cx = CloseBtnBounds.X + CloseBtnBounds.Width / 2f;
+        float cy = CloseBtnBounds.Y + CloseBtnBounds.Height / 2f;
+        Pen xPen = _hoverClose ? UiPalette.PenCloseHover : UiPalette.PenCloseIdle;
+        g.DrawLine(xPen, cx - 3.5f, cy - 3.5f, cx + 3.5f, cy + 3.5f);
+        g.DrawLine(xPen, cx + 3.5f, cy - 3.5f, cx - 3.5f, cy + 3.5f);
+
+        // Smooth bottom countdown progress bar
+        float progress = Math.Clamp((float)_remainingMs / DurationMs, 0f, 1f);
+        float barW = (Width - 28f) * progress;
+        if (barW > 2f)
+        {
+            using GraphicsPath barPath = UiGeometry.CreateRoundedRect(new RectangleF(14f, Height - 5f, barW, 2.5f), 1.25f);
+            g.FillPath(UiPalette.BrushBarActive, barPath);
+        }
     }
 }
 
@@ -1400,8 +1683,7 @@ internal sealed class RoundedTabPill : Control
         if (IsActiveTab)
         {
             using GraphicsPath shadowPath = UiGeometry.CreateRoundedRect(new RectangleF(1f, 3.5f, Width - 2f, Height - 5f), 8f);
-            using var shadowBrush = new SolidBrush(Color.FromArgb(55, 0, 0, 0));
-            g.FillPath(shadowBrush, shadowPath);
+            g.FillPath(UiPalette.BrushTabShadow, shadowPath);
         }
 
         SolidBrush bgBrush = IsActiveTab
@@ -1417,8 +1699,7 @@ internal sealed class RoundedTabPill : Control
         else
         {
             // Subtle Firefox vertical tab divider on idle tabs
-            using var sepPen = new Pen(Color.FromArgb(45, 255, 255, 255), 1f);
-            g.DrawLine(sepPen, Width - 1f, 7f, Width - 1f, Height - 9f);
+            g.DrawLine(UiPalette.PenTabSeparator, Width - 1f, 7f, Width - 1f, Height - 9f);
         }
 
         float textLeft = 11f;
@@ -1449,12 +1730,7 @@ internal sealed class RoundedTabPill : Control
             if (_muteHovered) g.FillEllipse(UiPalette.BrushCloseHover, mRect);
             float mx = mRect.X + mRect.Width / 2f;
             float my = mRect.Y + mRect.Height / 2f;
-            using var spPen = new Pen(IsMutedTab ? Color.FromArgb(248, 113, 113) : Color.FromArgb(110, 231, 183), 1.4f)
-            {
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round,
-                LineJoin = LineJoin.Round
-            };
+            Pen spPen = IsMutedTab ? UiPalette.PenSpeakerMuted : UiPalette.PenSpeakerActive;
             g.DrawPolygon(spPen, new[] { new PointF(mx - 4f, my - 2f), new PointF(mx - 1.5f, my - 2f), new PointF(mx + 1.5f, my - 4.5f), new PointF(mx + 1.5f, my + 4.5f), new PointF(mx - 1.5f, my + 2f), new PointF(mx - 4f, my + 2f) });
             if (IsMutedTab) g.DrawLine(spPen, mx - 4.5f, my + 4.5f, mx + 4.5f, my - 4.5f);
             else g.DrawArc(spPen, mx + 1.5f, my - 3f, 4f, 6f, -60f, 120f);
@@ -1468,11 +1744,7 @@ internal sealed class RoundedTabPill : Control
 
         float cx = closeRect.X + closeRect.Width / 2f;
         float cy = closeRect.Y + closeRect.Height / 2f;
-        using var xPen = new Pen(_closeHovered ? Color.White : Color.FromArgb(148, 158, 180), 1.55f)
-        {
-            StartCap = LineCap.Round,
-            EndCap = LineCap.Round
-        };
+        Pen xPen = _closeHovered ? UiPalette.PenCloseHover : UiPalette.PenCloseIdle;
         g.DrawLine(xPen, cx - 3.2f, cy - 3.2f, cx + 3.2f, cy + 3.2f);
         g.DrawLine(xPen, cx + 3.2f, cy - 3.2f, cx - 3.2f, cy + 3.2f);
     }
@@ -1538,7 +1810,7 @@ internal sealed class VeloFindBar : Control
     public void OpenAndFocus()
     {
         if (Region == null)
-            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 13f));
+            Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 13f);
         _query.BackColor = UiPalette.BrushAddressBg.Color;
         Visible = true;
         BringToFront();
@@ -1645,7 +1917,7 @@ internal sealed class VeloOmniboxDropdown : Control
             _cachedCard?.Dispose();
             _cachedCard = null;
             Region?.Dispose();
-            Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
+            Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
         }
         if (!Visible)
         {
@@ -1672,7 +1944,7 @@ internal sealed class VeloOmniboxDropdown : Control
         _cachedCard?.Dispose();
         _cachedCard = null;
         Region?.Dispose();
-        Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
+        Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
     }
 
     protected override void Dispose(bool disposing)
@@ -1732,13 +2004,10 @@ internal sealed class VeloOmniboxDropdown : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 16f);
-        if (Region == null) Region = new Region(UiGeometry.CreateRoundedRect(new RectangleF(0, 0, Width, Height), 16f));
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f);
+        if (Region == null) Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
         g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
-        using (var subtleBorder = new Pen(Color.FromArgb(44, 52, 70), 1f))
-        {
-            g.DrawPath(subtleBorder, _cachedCard);
-        }
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
 
         for (int i = 0; i < _items.Count; i++)
         {
@@ -2143,27 +2412,20 @@ internal sealed class RoundedAddressPill : Control
         }
         if (_isBookmarked)
         {
-            using var goldBrush = new SolidBrush(Color.FromArgb(250, 204, 21));
-            g.FillPolygon(goldBrush, starPts);
+            g.FillPolygon(UiPalette.BrushGoldStar, starPts);
         }
         else
         {
-            using var starPen = new Pen(_starHovered ? Color.White : Color.FromArgb(132, 144, 168), 1.3f) { LineJoin = LineJoin.Round };
-            g.DrawPolygon(starPen, starPts);
+            g.DrawPolygon(_starHovered ? UiPalette.PenStarHover : UiPalette.PenStarIdle, starPts);
         }
 
         RectangleF goRect = GoButtonBounds;
-        _cachedGoPath ??= UiGeometry.CreateRoundedRect(goRect, 11f);
+        _cachedGoPath ??= UiGeometry.CreateRoundedRect(goRect, 7f);
         g.FillPath(_goHovered ? UiPalette.BrushGoHover : UiPalette.BrushGoIdle, _cachedGoPath);
 
         float gcx = goRect.X + goRect.Width / 2f;
         float gcy = goRect.Y + goRect.Height / 2f;
-        using var arrowPen = new Pen(_goHovered ? Color.White : Color.FromArgb(180, 192, 220), 1.6f)
-        {
-            StartCap = LineCap.Round,
-            EndCap = LineCap.Round,
-            LineJoin = LineJoin.Round
-        };
+        Pen arrowPen = _goHovered ? UiPalette.PenArrowHover : UiPalette.PenArrowIdle;
         g.DrawLine(arrowPen, gcx - 3.5f, gcy, gcx + 3.5f, gcy);
         g.DrawLines(arrowPen, new[]
         {
@@ -2305,7 +2567,18 @@ internal sealed class VeloWindow : Form
     private readonly VeloTabTooltip _tabTooltip;
     private readonly Panel _contentContainer;
 
-    private static readonly HttpClient SharedSuggestHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private static readonly HttpClient SharedSuggestHttp = new(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) }) { Timeout = TimeSpan.FromSeconds(2) };
+    private static readonly HttpClient SharedUpdaterHttp = CreateUpdaterHttpClient();
+
+    private static HttpClient CreateUpdaterHttpClient()
+    {
+        var client = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) })
+        {
+            Timeout = TimeSpan.FromMinutes(3)
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Velo-Browser-Updater/1.0");
+        return client;
+    }
     private static readonly string[] TopSites =
     {
         "youtube.com", "google.com", "gemini.google.com", "discord.com",
@@ -2318,7 +2591,7 @@ internal sealed class VeloWindow : Form
     private readonly Dictionary<string, CoreWebView2PermissionState> _sitePermissions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Stack<string> _closedTabUrls = new();
     private readonly List<string> _lastSessionUrls = new();
-    private Panel? _restoreSessionPopup;
+    private VeloRestoreToast? _restoreSessionPopup;
     private readonly Panel _bookmarksBar = new() { Dock = DockStyle.Top, Height = 28, Visible = false, Padding = new Padding(10, 2, 10, 2) };
     private readonly bool _isIncognito;
     private readonly System.Windows.Forms.Timer _suggestDebounceTimer;
@@ -2494,11 +2767,11 @@ internal sealed class VeloWindow : Form
             }
         };
         _addressPill.QueryTextChanged += OnAddressBarQueryChanged;
-        _addressPill.SuggestionMoveRequested += delta => _omniboxDropdown.MoveSelection(delta);
+        _addressPill.SuggestionMoveRequested += delta => _omniboxDropdown?.MoveSelection(delta);
         _addressPill.BookmarkToggled += ToggleCurrentPageBookmark;
         _addressPill.DismissSuggestionsRequested += () =>
         {
-            if (!_omniboxDropdown.ClientRectangle.Contains(_omniboxDropdown.PointToClient(Cursor.Position)))
+            if (_omniboxDropdown != null && !_omniboxDropdown.ClientRectangle.Contains(_omniboxDropdown.PointToClient(Cursor.Position)))
             {
                 _omniboxDropdown.Visible = false;
             }
@@ -2537,7 +2810,7 @@ internal sealed class VeloWindow : Form
             BackColor = Color.FromArgb(13, 15, 21)
         };
 
-        _downloadsPopover = new VeloDownloadsPopover();
+        _downloadsPopover = new VeloDownloadsPopover(persistToDisk: !_isIncognito);
         _downloadsPopover.ActiveDownloadsStateChanged += () =>
         {
             _downloadsBtn.HasActiveBadge = _downloadsPopover.HasActiveDownloads;
@@ -2618,7 +2891,8 @@ internal sealed class VeloWindow : Form
 
         Shown += async (_, _) => await CompleteStartupAsync();
 
-        _ramTrimTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
+        // Trim working set every 45s instead of 15s to prevent periodic process-enumeration micro-stutters
+        _ramTrimTimer = new System.Windows.Forms.Timer { Interval = 45_000 };
         _ramTrimTimer.Tick += (_, _) => NativeWin32.TrimEntireBrowserTreeWorkingSet();
         _ramTrimTimer.Start();
     }
@@ -2792,6 +3066,15 @@ internal sealed class VeloWindow : Form
         }
 
         _shieldPopover.ActiveThemeColor = baseColor;
+        _shieldPopover.BackColor = UiPalette.BrushPopoverBg.Color;
+        _downloadsPopover.BackColor = UiPalette.BrushPopoverBg.Color;
+        _tabTooltip.BackColor = UiPalette.BrushPopoverBg.Color;
+        _omniboxDropdown.BackColor = UiPalette.BrushPopoverBg.Color;
+        if (_restoreSessionPopup != null)
+        {
+            _restoreSessionPopup.BackColor = UiPalette.BrushPopoverBg.Color;
+            _restoreSessionPopup.Invalidate();
+        }
         _shieldPopover.Invalidate();
         _downloadsPopover.Invalidate();
 
@@ -3363,8 +3646,9 @@ internal sealed class VeloWindow : Form
 
         try
         {
-            // Dark-capable sites render in Dark Mode; light-only sites keep white DefaultBackgroundColor
+            // Dark-capable sites render in Dark Mode; Strict native tracker blocking reduces JS/DOM RAM further
             core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
+            core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Strict;
         }
         catch { }
 
@@ -3576,6 +3860,12 @@ internal sealed class VeloWindow : Form
         }
 
         string fileName = Path.GetFileName(e.ResultFilePath);
+        if (!string.IsNullOrWhiteSpace(fileName))
+        {
+            foreach (char bad in Path.GetInvalidFileNameChars())
+                fileName = fileName.Replace(bad, '_');
+            fileName = fileName.Trim();
+        }
         if (string.IsNullOrWhiteSpace(fileName))
         {
             fileName = "download_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
@@ -3586,7 +3876,7 @@ internal sealed class VeloWindow : Form
 
         _downloadsPopover.TrackDownload(e.DownloadOperation, destPath);
 
-        if (!_downloadsPopover.Visible)
+        if (!_isFullScreen && !_downloadsPopover.Visible)
         {
             ToggleDownloadsPopover();
         }
@@ -3895,9 +4185,8 @@ internal sealed class VeloWindow : Form
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("Velo-Browser-Updater/1.0");
-            string json = await http.GetStringAsync("https://api.github.com/repos/iansitooas/Velo/releases/latest");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            string json = await SharedUpdaterHttp.GetStringAsync("https://api.github.com/repos/iansitooas/Velo/releases/latest", cts.Token);
             using var doc = JsonDocument.Parse(json);
             JsonElement root = doc.RootElement;
 
@@ -3976,25 +4265,21 @@ internal sealed class VeloWindow : Form
             string zipPath = Path.Combine(tempDir, "VeloUpdate.zip");
             string extractDir = Path.Combine(tempDir, "extracted");
 
-            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) })
+            if (!_pendingUpdateZipUrl.StartsWith("https://github.com/iansitooas/Velo/releases/download/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Untrusted update origin.");
+
+            byte[] data = await SharedUpdaterHttp.GetByteArrayAsync(_pendingUpdateZipUrl);
+
+            // Verify SHA-256 integrity if SHA256SUMS.txt is published in the release
+            if (!string.IsNullOrEmpty(_pendingUpdateShaUrl))
             {
-                http.DefaultRequestHeaders.UserAgent.ParseAdd("Velo-Browser-Updater/1.0");
-                if (!_pendingUpdateZipUrl.StartsWith("https://github.com/iansitooas/Velo/releases/download/", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Untrusted update origin.");
-
-                byte[] data = await http.GetByteArrayAsync(_pendingUpdateZipUrl);
-
-                // Verify SHA-256 integrity if SHA256SUMS.txt is published in the release
-                if (!string.IsNullOrEmpty(_pendingUpdateShaUrl))
-                {
-                    string shaText = await http.GetStringAsync(_pendingUpdateShaUrl);
-                    string actualHash = Convert.ToHexString(SHA256.HashData(data));
-                    if (!shaText.Contains(actualHash, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("SHA-256 verification failed.");
-                }
-
-                await File.WriteAllBytesAsync(zipPath, data);
+                string shaText = await SharedUpdaterHttp.GetStringAsync(_pendingUpdateShaUrl);
+                string actualHash = Convert.ToHexString(SHA256.HashData(data));
+                if (!shaText.Contains(actualHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("SHA-256 verification failed.");
             }
+
+            await File.WriteAllBytesAsync(zipPath, data);
 
             _shieldPopover.UpdateStatusText = "Installing & restarting...";
             _shieldPopover.Invalidate();
@@ -4174,77 +4459,13 @@ internal sealed class VeloWindow : Form
     {
         if (_restoreSessionPopup != null) return;
         int count = _lastSessionUrls.Count;
-        string msg = count == 1 ? "¿Restaurar 1 pestaña anterior?" : $"¿Restaurar {count} pestañas anteriores?";
-
-        var popup = new Panel
+        var toast = new VeloRestoreToast(count)
         {
-            Size = new Size(375, 48),
-            BackColor = Color.FromArgb(20, 24, 34),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Location = new Point(Width - 395, _headerBar.Height + _toolbarPanel.Height + 10)
-        };
-        popup.Paint += (_, e) =>
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            int r = 12;
-            var rect = new Rectangle(0, 0, popup.Width - 1, popup.Height - 1);
-            using var path = new GraphicsPath();
-            path.AddArc(rect.X, rect.Y, r, r, 180, 90);
-            path.AddArc(rect.Right - r, rect.Y, r, r, 270, 90);
-            path.AddArc(rect.Right - r, rect.Bottom - r, r, r, 0, 90);
-            path.AddArc(rect.X, rect.Bottom - r, r, r, 90, 90);
-            path.CloseFigure();
-            using var bg = new SolidBrush(Color.FromArgb(20, 24, 34));
-            using var border = new Pen(Color.FromArgb(110, 231, 183), 1.4f);
-            e.Graphics.FillPath(bg, path);
-            e.Graphics.DrawPath(border, path);
+            Location = new Point(Width - 414, _headerBar.Height + _toolbarPanel.Height + 10)
         };
 
-        var lbl = new Label
+        void DismissToast()
         {
-            Text = msg,
-            ForeColor = Color.FromArgb(241, 245, 255),
-            BackColor = Color.Transparent,
-            Font = UiPalette.FontRowBold,
-            AutoSize = false,
-            Size = new Size(220, 30),
-            Location = new Point(14, 11),
-            TextAlign = ContentAlignment.MiddleLeft
-        };
-
-        var btnRestore = new Label
-        {
-            Text = "Restaurar",
-            ForeColor = Color.FromArgb(14, 17, 23),
-            BackColor = Color.FromArgb(110, 231, 183),
-            Font = UiPalette.FontChip,
-            TextAlign = ContentAlignment.MiddleCenter,
-            Size = new Size(86, 28),
-            Location = new Point(242, 10),
-            Cursor = Cursors.Hand
-        };
-        btnRestore.MouseEnter += (_, _) => btnRestore.BackColor = Color.FromArgb(145, 242, 204);
-        btnRestore.MouseLeave += (_, _) => btnRestore.BackColor = Color.FromArgb(110, 231, 183);
-
-        var btnClose = new Label
-        {
-            Text = "×",
-            ForeColor = Color.FromArgb(148, 163, 194),
-            BackColor = Color.Transparent,
-            Font = UiPalette.FontTitleBold,
-            TextAlign = ContentAlignment.MiddleCenter,
-            Size = new Size(28, 28),
-            Location = new Point(336, 10),
-            Cursor = Cursors.Hand
-        };
-        btnClose.MouseEnter += (_, _) => btnClose.ForeColor = Color.White;
-        btnClose.MouseLeave += (_, _) => btnClose.ForeColor = Color.FromArgb(148, 163, 194);
-
-        var autoHideTimer = new System.Windows.Forms.Timer { Interval = 12_000 };
-        void DismissPopup()
-        {
-            autoHideTimer.Stop();
-            autoHideTimer.Dispose();
             if (_restoreSessionPopup != null)
             {
                 Controls.Remove(_restoreSessionPopup);
@@ -4253,13 +4474,12 @@ internal sealed class VeloWindow : Form
             }
         }
 
-        autoHideTimer.Tick += (_, _) => DismissPopup();
-        btnClose.Click += (_, _) => DismissPopup();
-        btnRestore.Click += async (_, _) =>
+        toast.Dismissed += DismissToast;
+        toast.RestoreClicked += async () =>
         {
             var urls = _lastSessionUrls.ToArray();
             _lastSessionUrls.Clear();
-            DismissPopup();
+            DismissToast();
             for (int i = 0; i < urls.Length; i++)
             {
                 if (i == 0 && _tabs.Count == 1 && _activeTab?.View.CoreWebView2 != null &&
@@ -4274,14 +4494,9 @@ internal sealed class VeloWindow : Form
             }
         };
 
-        popup.Controls.Add(lbl);
-        popup.Controls.Add(btnRestore);
-        popup.Controls.Add(btnClose);
-
-        _restoreSessionPopup = popup;
-        Controls.Add(popup);
-        popup.BringToFront();
-        autoHideTimer.Start();
+        _restoreSessionPopup = toast;
+        Controls.Add(toast);
+        toast.BringToFront();
     }
 
     private void RebuildBookmarksBar()
