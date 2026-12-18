@@ -433,6 +433,8 @@ internal enum VectorIconKind
     Back,
     Forward,
     Reload,
+    Home,
+    Menu,
     Plus,
     Downloads,
     Shield,
@@ -591,6 +593,23 @@ internal sealed class VectorIconButton : Control
             case VectorIconKind.Plus:
                 g.DrawLine(pen, cx - 4.5f, cy, cx + 4.5f, cy);
                 g.DrawLine(pen, cx, cy - 4.5f, cx, cy + 4.5f);
+                break;
+
+            case VectorIconKind.Home:
+                using (var hPen = new Pen(fg, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    g.DrawLines(hPen, new[] { new PointF(cx - 6.5f, cy - 0.5f), new PointF(cx, cy - 6.5f), new PointF(cx + 6.5f, cy - 0.5f) });
+                    g.DrawLines(hPen, new[] { new PointF(cx - 4.8f, cy - 1.5f), new PointF(cx - 4.8f, cy + 5.8f), new PointF(cx + 4.8f, cy + 5.8f), new PointF(cx + 4.8f, cy - 1.5f) });
+                }
+                break;
+
+            case VectorIconKind.Menu:
+                using (var dotBrush = new SolidBrush(fg))
+                {
+                    g.FillEllipse(dotBrush, cx - 1.6f, cy - 6.2f, 3.2f, 3.2f);
+                    g.FillEllipse(dotBrush, cx - 1.6f, cy - 1.6f, 3.2f, 3.2f);
+                    g.FillEllipse(dotBrush, cx - 1.6f, cy + 3.0f, 3.2f, 3.2f);
+                }
                 break;
 
             case VectorIconKind.Downloads:
@@ -2829,9 +2848,12 @@ internal sealed class VeloWindow : Form
     private readonly VectorIconButton _backBtn;
     private readonly VectorIconButton _forwardBtn;
     private readonly VectorIconButton _reloadBtn;
+    private readonly VectorIconButton _homeBtn;
     private readonly RoundedAddressPill _addressPill;
     private readonly VectorIconButton _downloadsBtn;
     private readonly VectorIconButton _shieldBtn;
+    private readonly VectorIconButton _menuBtn;
+    private readonly ContextMenuStrip _browserMenu;
     private readonly VeloDownloadsPopover _downloadsPopover;
     private readonly VeloShieldPopover _shieldPopover;
     private readonly VeloOmniboxDropdown _omniboxDropdown;
@@ -2937,7 +2959,7 @@ internal sealed class VeloWindow : Form
             Dock = DockStyle.Top,
             Height = 42,
             BackColor = Color.FromArgb(11, 13, 18),
-            Padding = new Padding(10, 6, 138, 4)
+            Padding = new Padding(10, 4, 146, 0)
         };
         _headerBar.MouseDown += Header_MouseDown;
         _headerBar.MouseMove += Header_MouseMove;
@@ -2964,17 +2986,17 @@ internal sealed class VeloWindow : Form
         };
         _newTabBtn.Click += async (_, _) => await CreateNewTabAsync("https://www.google.com/");
 
-        _minBtn = new VectorIconButton(VectorIconKind.Minimize, 38, 30) { CornerRadius = 8f };
+        _minBtn = new VectorIconButton(VectorIconKind.Minimize, 46, 34) { CornerRadius = 0f };
         _minBtn.Click += (_, _) => WindowState = FormWindowState.Minimized;
 
-        _maxBtn = new VectorIconButton(VectorIconKind.Maximize, 38, 30) { CornerRadius = 8f };
+        _maxBtn = new VectorIconButton(VectorIconKind.Maximize, 46, 34) { CornerRadius = 0f };
         _maxBtn.Click += (_, _) => ToggleCustomMaximize();
 
-        _closeBtn = new VectorIconButton(VectorIconKind.CloseWindow, 38, 30)
+        _closeBtn = new VectorIconButton(VectorIconKind.CloseWindow, 46, 34)
         {
-            CornerRadius = 8f,
-            HoverBg = Color.FromArgb(220, 38, 38),
-            PressBg = Color.FromArgb(185, 28, 28)
+            CornerRadius = 0f,
+            HoverBg = Color.FromArgb(232, 17, 35),
+            PressBg = Color.FromArgb(190, 20, 34)
         };
         _closeBtn.Click += (_, _) => Close();
 
@@ -3026,10 +3048,24 @@ internal sealed class VeloWindow : Form
 
         _reloadBtn = new VectorIconButton(VectorIconKind.Reload, 34, 34)
         {
-            CornerRadius = 11f,
+            CornerRadius = 8f,
             NormalBg = Color.FromArgb(20, 24, 33)
         };
         _reloadBtn.Click += (_, _) => _activeTab?.View.CoreWebView2?.Reload();
+
+        _homeBtn = new VectorIconButton(VectorIconKind.Home, 34, 34)
+        {
+            CornerRadius = 8f,
+            NormalBg = Color.FromArgb(20, 24, 33)
+        };
+        _homeBtn.Click += (_, _) =>
+        {
+            if (_activeTab?.View.CoreWebView2 != null)
+            {
+                _activeTab.View.CoreWebView2.Navigate("https://www.google.com/");
+                _activeTab.View.Focus();
+            }
+        };
 
         _addressPill = new RoundedAddressPill();
         _addressPill.NavigateRequested += urlText =>
@@ -3064,19 +3100,40 @@ internal sealed class VeloWindow : Form
 
         _shieldBtn = new VectorIconButton(VectorIconKind.Shield, 34, 34)
         {
-            CornerRadius = 11f,
+            CornerRadius = 8f,
             NormalBg = Color.FromArgb(20, 24, 33),
             HoverBg = Color.FromArgb(32, 39, 54),
             PressBg = Color.FromArgb(40, 50, 70)
         };
         _shieldBtn.Click += (_, _) => ToggleShieldPopover();
 
+        _menuBtn = new VectorIconButton(VectorIconKind.Menu, 34, 34)
+        {
+            CornerRadius = 8f,
+            NormalBg = Color.FromArgb(20, 24, 33),
+            HoverBg = Color.FromArgb(32, 39, 54),
+            PressBg = Color.FromArgb(40, 50, 70)
+        };
+
+        _browserMenu = BuildStandardBrowserMenu();
+        _menuBtn.Click += (_, _) =>
+        {
+            HideAllPopovers();
+            _browserMenu.Show(_menuBtn, new Point(_menuBtn.Width - _browserMenu.Width, _menuBtn.Height + 4));
+        };
+
         _toolbarPanel.Controls.Add(_backBtn);
         _toolbarPanel.Controls.Add(_forwardBtn);
         _toolbarPanel.Controls.Add(_reloadBtn);
+        _toolbarPanel.Controls.Add(_homeBtn);
         _toolbarPanel.Controls.Add(_addressPill);
         _toolbarPanel.Controls.Add(_downloadsBtn);
         _toolbarPanel.Controls.Add(_shieldBtn);
+        _toolbarPanel.Controls.Add(_menuBtn);
+        _toolbarPanel.Paint += (_, e) =>
+        {
+            e.Graphics.DrawLine(UiPalette.PenDivider, 0, _toolbarPanel.Height - 1, _toolbarPanel.Width, _toolbarPanel.Height - 1);
+        };
         _toolbarPanel.Resize += (_, _) => LayoutToolbarControls();
 
         // 3. Content Area & Floating Popovers
@@ -3607,12 +3664,20 @@ internal sealed class VeloWindow : Form
         _newTabBtn.HoverBg = btnHover;
         _newTabBtn.Invalidate();
 
-        foreach (VectorIconButton btn in new[] { _backBtn, _forwardBtn, _reloadBtn, _downloadsBtn, _shieldBtn })
+        foreach (VectorIconButton btn in new[] { _backBtn, _forwardBtn, _reloadBtn, _homeBtn, _downloadsBtn, _shieldBtn, _menuBtn })
         {
             btn.NormalBg = toolbar;
             btn.HoverBg = btnHover;
             btn.Invalidate();
         }
+        _minBtn.NormalBg = header;
+        _minBtn.HoverBg = btnHover;
+        _maxBtn.NormalBg = header;
+        _maxBtn.HoverBg = btnHover;
+        _closeBtn.NormalBg = header;
+        _minBtn.Invalidate();
+        _maxBtn.Invalidate();
+        _closeBtn.Invalidate();
 
         _addressPill.SyncThemeColors();
         foreach (VeloTab t in _tabs)
@@ -3741,36 +3806,36 @@ internal sealed class VeloWindow : Form
 
     private void LayoutWindowControlButtons()
     {
-        int right = _headerBar.Width - 8;
-        _closeBtn.Location = new Point(right - 38, 6);
-        _maxBtn.Location = new Point(right - 78, 6);
-        _minBtn.Location = new Point(right - 118, 6);
+        int right = _headerBar.Width;
+        _closeBtn.Location = new Point(right - 46, 0);
+        _maxBtn.Location = new Point(right - 92, 0);
+        _minBtn.Location = new Point(right - 138, 0);
     }
 
     private void LayoutToolbarControls()
     {
         int cy = (_toolbarPanel.Height - 34) / 2;
         _backBtn.Location = new Point(10, cy);
-        _forwardBtn.Location = new Point(48, cy);
-        _reloadBtn.Location = new Point(86, cy);
+        _forwardBtn.Location = new Point(46, cy);
+        _reloadBtn.Location = new Point(82, cy);
+        _homeBtn.Location = new Point(118, cy);
 
-        _shieldBtn.Location = new Point(_toolbarPanel.Width - _shieldBtn.Width - 14, cy);
-        _downloadsBtn.Location = new Point(_shieldBtn.Left - _downloadsBtn.Width - 6, cy);
+        _menuBtn.Location = new Point(_toolbarPanel.Width - _menuBtn.Width - 10, cy);
+        _shieldBtn.Location = new Point(_menuBtn.Left - _shieldBtn.Width - 4, cy);
+        _downloadsBtn.Location = new Point(_shieldBtn.Left - _downloadsBtn.Width - 4, cy);
 
-        int leftLimit = 132;
-        int rightLimit = _downloadsBtn.Left - 16;
-        int available = Math.Max(260, rightLimit - leftLimit);
-        int pillWidth = Math.Min(780, available);
-        int pillX = leftLimit + Math.Max(0, (available - pillWidth) / 4);
-        _addressPill.Bounds = new Rectangle(pillX, cy, pillWidth, 34);
+        int leftLimit = 164;
+        int rightLimit = _downloadsBtn.Left - 12;
+        int available = Math.Max(240, rightLimit - leftLimit);
+        _addressPill.Bounds = new Rectangle(leftLimit, cy, available, 34);
 
         if (_shieldPopover != null && _shieldPopover.Visible)
         {
-            _shieldPopover.Location = new Point(Width - _shieldPopover.Width - 14, _headerBar.Height + _toolbarPanel.Height + 4);
+            _shieldPopover.Location = new Point(Width - _shieldPopover.Width - 48, _headerBar.Height + _toolbarPanel.Height + 4);
         }
         if (_downloadsPopover != null && _downloadsPopover.Visible)
         {
-            _downloadsPopover.Location = new Point(Width - _downloadsPopover.Width - 52, _headerBar.Height + _toolbarPanel.Height + 4);
+            _downloadsPopover.Location = new Point(Width - _downloadsPopover.Width - 86, _headerBar.Height + _toolbarPanel.Height + 4);
         }
         if (_omniboxDropdown != null)
         {
@@ -3798,9 +3863,11 @@ internal sealed class VeloWindow : Form
             (_backBtn.Bounds.Contains(e.Location) ||
              _forwardBtn.Bounds.Contains(e.Location) ||
              _reloadBtn.Bounds.Contains(e.Location) ||
+             _homeBtn.Bounds.Contains(e.Location) ||
              _addressPill.Bounds.Contains(e.Location) ||
              _downloadsBtn.Bounds.Contains(e.Location) ||
-             _shieldBtn.Bounds.Contains(e.Location)))
+             _shieldBtn.Bounds.Contains(e.Location) ||
+             _menuBtn.Bounds.Contains(e.Location)))
         {
             return;
         }
@@ -4730,6 +4797,84 @@ internal sealed class VeloWindow : Form
         tab.TabPill.IsFrozenTab = tab.IsFrozen;
         tab.TabPill.Text = tab.Title;
         tab.TabPill.Invalidate();
+    }
+
+    private ContextMenuStrip BuildStandardBrowserMenu()
+    {
+        var menu = new ContextMenuStrip
+        {
+            ShowImageMargin = false,
+            BackColor = Color.FromArgb(43, 42, 51),
+            ForeColor = Color.FromArgb(241, 245, 255),
+            Font = UiPalette.FontRowRegular,
+            Renderer = new VeloDarkMenuRenderer()
+        };
+
+        void AddItem(string text, Action onClick)
+        {
+            var item = new ToolStripMenuItem(text) { ForeColor = Color.FromArgb(241, 245, 255) };
+            item.Click += (_, _) => onClick();
+            menu.Items.Add(item);
+        }
+
+        AddItem("Nueva pestaña                    Ctrl+T", () => _ = CreateNewTabAsync("https://www.google.com/"));
+        AddItem("Nueva ventana privada     Ctrl+Shift+N", () =>
+        {
+            var incog = new VeloWindow(Stopwatch.StartNew(), "https://www.google.com/", isIncognito: true);
+            incog.Show();
+        });
+        AddItem("Reabrir pestaña cerrada  Ctrl+Shift+T", () =>
+        {
+            if (_closedTabUrls.Count > 0) _ = CreateNewTabAsync(_closedTabUrls.Pop());
+        });
+        menu.Items.Add(new ToolStripSeparator());
+        AddItem("Barra de marcadores       Ctrl+Shift+B", () =>
+        {
+            _bookmarksBar.Visible = !_bookmarksBar.Visible;
+            if (_bookmarksBar.Visible) RebuildBookmarksBar();
+        });
+        AddItem("Descargas                              Ctrl+J", () => ToggleDownloadsPopover());
+        AddItem("Contraseñas y Tarjetas", () => OpenVaultDialog());
+        AddItem("Importar de Chrome / Brave / Firefox", () => OpenImportDataDialog());
+        menu.Items.Add(new ToolStripSeparator());
+        AddItem("Buscar en la página                Ctrl+F", () =>
+        {
+            _findBar.Location = new Point(Width - _findBar.Width - 18, _headerBar.Height + _toolbarPanel.Height + 8);
+            _findBar.OpenAndFocus();
+        });
+        AddItem("Acercar zoom (Ctrl +) / Restablecer (Ctrl 0)", () =>
+        {
+            if (_activeTab != null) _activeTab.View.ZoomFactor = Math.Min(3.0, _activeTab.View.ZoomFactor + 0.1);
+        });
+        AddItem("Alejar zoom (Ctrl -)", () =>
+        {
+            if (_activeTab != null) _activeTab.View.ZoomFactor = Math.Max(0.4, _activeTab.View.ZoomFactor - 0.1);
+        });
+        AddItem("Pantalla completa                     F11", () => SetFullScreenMode(!_isFullScreen));
+        menu.Items.Add(new ToolStripSeparator());
+        AddItem("Configuración y Escudo Velo", () => ToggleShieldPopover());
+
+        return menu;
+    }
+
+    private sealed class VeloDarkMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public VeloDarkMenuRenderer() : base(new VeloDarkColorTable()) { }
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = Color.FromArgb(241, 245, 255);
+            base.OnRenderItemText(e);
+        }
+    }
+
+    private sealed class VeloDarkColorTable : ProfessionalColorTable
+    {
+        public override Color MenuBorder => Color.FromArgb(82, 82, 94);
+        public override Color MenuItemBorder => Color.FromArgb(82, 82, 94);
+        public override Color MenuItemSelected => Color.FromArgb(66, 65, 77);
+        public override Color ToolStripDropDownBackground => Color.FromArgb(43, 42, 51);
+        public override Color SeparatorDark => Color.FromArgb(66, 65, 77);
+        public override Color SeparatorLight => Color.FromArgb(66, 65, 77);
     }
 
     private void OpenDefaultBrowserSettings()
