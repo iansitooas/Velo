@@ -134,6 +134,68 @@ internal static class NativeWin32
             // Ignore if restricted
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DATA_BLOB
+    {
+        public int cbData;
+        public nint pbData;
+    }
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CryptProtectData(
+        ref DATA_BLOB pDataIn, string? szDataDescr, nint pOptionalEntropy,
+        nint pvReserved, nint pPromptStruct, int dwFlags, out DATA_BLOB pDataOut);
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CryptUnprotectData(
+        ref DATA_BLOB pDataIn, nint ppszDataDescr, nint pOptionalEntropy,
+        nint pvReserved, nint pPromptStruct, int dwFlags, out DATA_BLOB pDataOut);
+
+    [DllImport("kernel32.dll")]
+    private static extern nint LocalFree(nint hMem);
+
+    public static byte[] ProtectDpapi(byte[] plain)
+    {
+        DATA_BLOB inBlob = default, outBlob = default;
+        try
+        {
+            inBlob.cbData = plain.Length;
+            inBlob.pbData = Marshal.AllocHGlobal(plain.Length);
+            Marshal.Copy(plain, 0, inBlob.pbData, plain.Length);
+            if (!CryptProtectData(ref inBlob, "VeloVault", nint.Zero, nint.Zero, nint.Zero, 1, out outBlob))
+                return Array.Empty<byte>();
+            byte[] res = new byte[outBlob.cbData];
+            Marshal.Copy(outBlob.pbData, res, 0, res.Length);
+            return res;
+        }
+        finally
+        {
+            if (inBlob.pbData != nint.Zero) Marshal.FreeHGlobal(inBlob.pbData);
+            if (outBlob.pbData != nint.Zero) LocalFree(outBlob.pbData);
+        }
+    }
+
+    public static byte[] UnprotectDpapi(byte[] cipher)
+    {
+        DATA_BLOB inBlob = default, outBlob = default;
+        try
+        {
+            inBlob.cbData = cipher.Length;
+            inBlob.pbData = Marshal.AllocHGlobal(cipher.Length);
+            Marshal.Copy(cipher, 0, inBlob.pbData, cipher.Length);
+            if (!CryptUnprotectData(ref inBlob, nint.Zero, nint.Zero, nint.Zero, nint.Zero, 1, out outBlob))
+                return Array.Empty<byte>();
+            byte[] res = new byte[outBlob.cbData];
+            Marshal.Copy(outBlob.pbData, res, 0, res.Length);
+            return res;
+        }
+        finally
+        {
+            if (inBlob.pbData != nint.Zero) Marshal.FreeHGlobal(inBlob.pbData);
+            if (outBlob.pbData != nint.Zero) LocalFree(outBlob.pbData);
+        }
+    }
 }
 
 // Pre-allocated static GDI+ resources so OnPaint performs zero Font/Brush/Pen allocations
@@ -1123,6 +1185,7 @@ internal sealed class VeloShieldPopover : Control
     private bool _hoverUpdateBtn;
     private bool _hoverIncognitoBtn;
     private bool _hoverImportBtn;
+    private bool _hoverVaultBtn;
 
     public long BlockedCount { get; set; }
     public int FrozenTabsCount { get; set; }
@@ -1138,10 +1201,11 @@ internal sealed class VeloShieldPopover : Control
     public event Action? UpdateActionRequested;
     public event Action? IncognitoRequested;
     public event Action? ImportDataRequested;
+    public event Action? VaultRequested;
 
     public VeloShieldPopover()
     {
-        Size = new Size(296, 348);
+        Size = new Size(296, 386);
         Visible = false;
         Cursor = Cursors.Hand;
         SetStyle(ControlStyles.AllPaintingInWmPaint |
@@ -1156,6 +1220,7 @@ internal sealed class VeloShieldPopover : Control
     private Rectangle UpdateBtnBounds => new(132, 230, Width - 148, 28);
     private Rectangle IncognitoBtnBounds => new(16, 266, Width - 32, 30);
     private Rectangle ImportBtnBounds => new(16, 304, Width - 32, 30);
+    private Rectangle VaultBtnBounds => new(16, 342, Width - 32, 30);
 
     protected override void OnResize(EventArgs e)
     {
@@ -1191,13 +1256,15 @@ internal sealed class VeloShieldPopover : Control
         bool updHov = UpdateBtnBounds.Contains(e.Location);
         bool incHov = IncognitoBtnBounds.Contains(e.Location);
         bool impHov = ImportBtnBounds.Contains(e.Location);
-        if (hov != _hoverSwatch || defHov != _hoverDefaultBtn || updHov != _hoverUpdateBtn || incHov != _hoverIncognitoBtn || impHov != _hoverImportBtn)
+        bool vltHov = VaultBtnBounds.Contains(e.Location);
+        if (hov != _hoverSwatch || defHov != _hoverDefaultBtn || updHov != _hoverUpdateBtn || incHov != _hoverIncognitoBtn || impHov != _hoverImportBtn || vltHov != _hoverVaultBtn)
         {
             _hoverSwatch = hov;
             _hoverDefaultBtn = defHov;
             _hoverUpdateBtn = updHov;
             _hoverIncognitoBtn = incHov;
             _hoverImportBtn = impHov;
+            _hoverVaultBtn = vltHov;
             Invalidate();
         }
         base.OnMouseMove(e);
@@ -1210,6 +1277,7 @@ internal sealed class VeloShieldPopover : Control
         _hoverUpdateBtn = false;
         _hoverIncognitoBtn = false;
         _hoverImportBtn = false;
+        _hoverVaultBtn = false;
         Invalidate();
         base.OnMouseLeave(e);
     }
@@ -1239,6 +1307,12 @@ internal sealed class VeloShieldPopover : Control
         if (ImportBtnBounds.Contains(e.Location))
         {
             ImportDataRequested?.Invoke();
+            return;
+        }
+
+        if (VaultBtnBounds.Contains(e.Location))
+        {
+            VaultRequested?.Invoke();
             return;
         }
 
@@ -1345,6 +1419,7 @@ internal sealed class VeloShieldPopover : Control
         VeloDownloadsPopover.DrawHeaderChip(g, UpdateBtnBounds, UpdateStatusText, _hoverUpdateBtn, UpdateAvailable);
         VeloDownloadsPopover.DrawHeaderChip(g, IncognitoBtnBounds, "Nueva Ventana Privada (Incógnito)", _hoverIncognitoBtn, false);
         VeloDownloadsPopover.DrawHeaderChip(g, ImportBtnBounds, "Importar datos (Chrome / Brave / Firefox)", _hoverImportBtn, false);
+        VeloDownloadsPopover.DrawHeaderChip(g, VaultBtnBounds, "Contraseñas y Tarjetas (Autofill / GPay)", _hoverVaultBtn, false);
     }
 
     private static void DrawMetricCard(Graphics g, RectangleF bounds, string label, string value, SolidBrush valueBrush)
@@ -1571,6 +1646,203 @@ internal sealed class VeloRestoreToast : Control
         {
             using GraphicsPath barPath = UiGeometry.CreateRoundedRect(new RectangleF(14f, Height - 5f, barW, 2.5f), 1.25f);
             g.FillPath(UiPalette.BrushBarActive, barPath);
+        }
+    }
+}
+
+internal sealed class VeloSavedLogin
+{
+    public string Host { get; set; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
+}
+
+internal sealed class VeloSavedCard
+{
+    public string Holder { get; set; } = string.Empty;
+    public string Number { get; set; } = string.Empty;
+    public string Expiry { get; set; } = string.Empty;
+    public string Last4 => Number.Length >= 4 ? Number[^4..] : Number;
+}
+
+internal sealed class VeloVaultData
+{
+    public List<VeloSavedLogin> Logins { get; set; } = new();
+    public List<VeloSavedCard> Cards { get; set; } = new();
+}
+
+// DPAPI-encrypted local vault for passwords & payment cards (zero plain-text storage, never stores CVV)
+internal static class VeloAutofillVault
+{
+    private static string VaultPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "VeloBrowser", "vault.dat");
+
+    public static VeloVaultData Load()
+    {
+        try
+        {
+            if (!File.Exists(VaultPath)) return new VeloVaultData();
+            byte[] cipher = File.ReadAllBytes(VaultPath);
+            byte[] plain = NativeWin32.UnprotectDpapi(cipher);
+            if (plain.Length == 0) return new VeloVaultData();
+            return JsonSerializer.Deserialize<VeloVaultData>(plain) ?? new VeloVaultData();
+        }
+        catch { return new VeloVaultData(); }
+    }
+
+    public static void Save(VeloVaultData data)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(VaultPath);
+            if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            byte[] plain = JsonSerializer.SerializeToUtf8Bytes(data);
+            byte[] cipher = NativeWin32.ProtectDpapi(plain);
+            if (cipher.Length > 0) File.WriteAllBytes(VaultPath, cipher);
+        }
+        catch { }
+    }
+}
+
+// Sleek Firefox Proton Dark prompt for saving passwords, payment cards, or 1-click autofill
+internal sealed class VeloSavePromptToast : Control
+{
+    private const int DurationMs = 15_000;
+    private const int TickIntervalMs = 50;
+
+    private readonly System.Windows.Forms.Timer _timer;
+    private readonly string _title;
+    private readonly string _subtitle;
+    private readonly string _actionText;
+    private int _remainingMs = DurationMs;
+    private GraphicsPath? _cachedCard;
+    private GraphicsPath? _cachedActionBtn;
+    private bool _hoverAction;
+    private bool _hoverClose;
+    private bool _mouseInside;
+
+    public event Action? ActionClicked;
+    public event Action? Dismissed;
+
+    private Rectangle ActionBtnBounds => new(Width - 134, 17, 88, 30);
+    private Rectangle CloseBtnBounds => new(Width - 38, 19, 26, 26);
+
+    public VeloSavePromptToast(string title, string subtitle, string actionText = "Guardar")
+    {
+        _title = title;
+        _subtitle = subtitle;
+        _actionText = actionText;
+        Size = new Size(416, 68);
+        Cursor = Cursors.Hand;
+        Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = UiPalette.BrushPopoverBg.Color;
+        Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
+
+        _timer = new System.Windows.Forms.Timer { Interval = TickIntervalMs };
+        _timer.Tick += (_, _) =>
+        {
+            if (_mouseInside) return;
+            _remainingMs -= TickIntervalMs;
+            if (_remainingMs <= 0)
+            {
+                _timer.Stop();
+                Dismissed?.Invoke();
+            }
+            else
+            {
+                Invalidate(new Rectangle(0, Height - 6, Width, 6));
+            }
+        };
+        _timer.Start();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _timer.Stop();
+            _timer.Dispose();
+            _cachedCard?.Dispose();
+            _cachedActionBtn?.Dispose();
+            Region?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _mouseInside = true; base.OnMouseEnter(e); }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool ha = ActionBtnBounds.Contains(e.Location);
+        bool hc = CloseBtnBounds.Contains(e.Location);
+        if (ha != _hoverAction || hc != _hoverClose)
+        {
+            _hoverAction = ha;
+            _hoverClose = hc;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _mouseInside = false;
+        if (_hoverAction || _hoverClose) { _hoverAction = false; _hoverClose = false; Invalidate(); }
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            if (ActionBtnBounds.Contains(e.Location)) { _timer.Stop(); ActionClicked?.Invoke(); return; }
+            if (CloseBtnBounds.Contains(e.Location)) { _timer.Stop(); Dismissed?.Invoke(); return; }
+        }
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f);
+        g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+
+        // Key/Shield icon on left
+        float ix = 28f, iy = 32f;
+        g.FillEllipse(UiPalette.BrushShieldGlow, ix - 15f, iy - 15f, 30f, 30f);
+        g.DrawEllipse(UiPalette.PenLockEmerald, ix - 6f, iy - 5f, 8f, 8f);
+        g.DrawLine(UiPalette.PenLockEmerald, ix + 2f, iy - 1f, ix + 8f, iy - 1f);
+        g.DrawLine(UiPalette.PenLockEmerald, ix + 6f, iy - 1f, ix + 6f, iy + 3f);
+
+        g.DrawString(_title, UiPalette.FontRowBold, UiPalette.BrushTextPrimary, new RectangleF(52, 13, 222, 19), UiPalette.FormatLeftEllipsis);
+        g.DrawString(_subtitle, UiPalette.FontSub, UiPalette.BrushTextMuted, new RectangleF(52, 34, 222, 16), UiPalette.FormatLeftEllipsis);
+
+        _cachedActionBtn ??= UiGeometry.CreateRoundedRect(ActionBtnBounds, 9f);
+        g.FillPath(_hoverAction ? UiPalette.BrushToastBtnHover : UiPalette.BrushToastBtn, _cachedActionBtn);
+        g.DrawString(_actionText, UiPalette.FontChip, UiPalette.BrushDarkText, ActionBtnBounds, UiPalette.FormatCenter);
+
+        if (_hoverClose) g.FillEllipse(UiPalette.BrushCloseHover, CloseBtnBounds);
+        float cx = CloseBtnBounds.X + CloseBtnBounds.Width / 2f;
+        float cy = CloseBtnBounds.Y + CloseBtnBounds.Height / 2f;
+        Pen xPen = _hoverClose ? UiPalette.PenCloseHover : UiPalette.PenCloseIdle;
+        g.DrawLine(xPen, cx - 3.5f, cy - 3.5f, cx + 3.5f, cy + 3.5f);
+        g.DrawLine(xPen, cx + 3.5f, cy - 3.5f, cx - 3.5f, cy + 3.5f);
+
+        float progress = Math.Clamp((float)_remainingMs / DurationMs, 0f, 1f);
+        float barW = (Width - 28f) * progress;
+        if (barW > 2f)
+        {
+            using GraphicsPath barPath = UiGeometry.CreateRoundedRect(new RectangleF(14f, Height - 5f, barW, 2.5f), 1.25f);
+            g.FillPath(UiPalette.BrushBarDone, barPath);
         }
     }
 }
@@ -2538,7 +2810,7 @@ internal sealed class VeloWindow : Form
         "--enable-direct-composition-video-overlays",
         "--js-flags=\"--maglev --sparkplug --turbofan --turbo-fast-api-calls --optimize-for-size --concurrent-recompilation --concurrent-marking --parallel-scavenge --lazy-feedback-allocation --wasm-tier-up --max-semi-space-size=8\"",
         "--enable-features=V8VmFuture,ThreadedPreloadScanner,PrecompileInlineScripts,OptimizeDataUrls,CanvasOopRasterization,CompositeBGColorAnimation,MainThreadCompositingPriority,BlinkHeapCompaction,PartitionAllocMemoryReclaimer,CompressParkableStrings,BackForwardCache,HttpCacheNoVarySearch,AvoidUnnecessaryBeforeUnloadCheckSync,AlignWakeUps,QuickIntensiveWakeUpThrottlingAfterLoading,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
-        "--disable-features=Prerender2,NoStatePrefetch,NetworkPrediction,SpeculativeServiceWorkerWarmUp,OmniboxTriggerForPrerender2,AutofillServerCommunication,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,Translate,MediaRouter,CalculateNativeWinOcclusion,SafeBrowsing,ChromeLabs,SidePanelPinning,LensOverlay,SpareRendererForSitePerProcess,HeavyAdIntervention,PrivacySandboxSettings4,TopicsAPI,Fledge,AttributionReportingCrossAppWeb"
+        "--disable-features=Prerender2,NoStatePrefetch,NetworkPrediction,SpeculativeServiceWorkerWarmUp,OmniboxTriggerForPrerender2,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,Translate,MediaRouter,CalculateNativeWinOcclusion,SafeBrowsing,ChromeLabs,SidePanelPinning,LensOverlay,SpareRendererForSitePerProcess,HeavyAdIntervention,PrivacySandboxSettings4,TopicsAPI,Fledge,AttributionReportingCrossAppWeb"
     });
 
     private static readonly HashSet<string> GoogleTrackingParams = new(StringComparer.OrdinalIgnoreCase)
@@ -2592,6 +2864,8 @@ internal sealed class VeloWindow : Form
     private readonly Stack<string> _closedTabUrls = new();
     private readonly List<string> _lastSessionUrls = new();
     private VeloRestoreToast? _restoreSessionPopup;
+    private VeloSavePromptToast? _savePromptPopup;
+    private VeloVaultData _vault = new();
     private readonly Panel _bookmarksBar = new() { Dock = DockStyle.Top, Height = 28, Visible = false, Padding = new Padding(10, 2, 10, 2) };
     private readonly bool _isIncognito;
     private readonly System.Windows.Forms.Timer _suggestDebounceTimer;
@@ -2636,6 +2910,7 @@ internal sealed class VeloWindow : Form
         InitializeAdblockScriptletPayload();
         LoadBookmarks();
         LoadSitePermissions();
+        if (!_isIncognito) _vault = VeloAutofillVault.Load();
         LoadLastSessionIntoClosedStack();
 
         Text = _isIncognito ? "Velo Private" : "Velo";
@@ -2832,6 +3107,11 @@ internal sealed class VeloWindow : Form
             HideAllPopovers();
             OpenImportDataDialog();
         };
+        _shieldPopover.VaultRequested += () =>
+        {
+            HideAllPopovers();
+            OpenVaultDialog();
+        };
         _shieldPopover.UpdateActionRequested += async () => await HandleUpdateActionAsync();
 
         _omniboxDropdown = new VeloOmniboxDropdown();
@@ -3025,6 +3305,262 @@ internal sealed class VeloWindow : Form
         dlg.ShowDialog(this);
     }
 
+    private const string VeloAutofillFormScript = """
+        (() => {
+            if (window.__veloAutofillHooked) return;
+            window.__veloAutofillHooked = true;
+            const post = (obj) => { try { window.chrome?.webview?.postMessage(JSON.stringify(obj)); } catch (_) {} };
+            const scanAndSend = (root) => {
+                const scope = root && root.querySelectorAll ? root : document;
+                const pw = scope.querySelector('input[type="password"]');
+                if (pw && pw.value && pw.value.length >= 2) {
+                    const userInp = scope.querySelector('input[type="email"], input[autocomplete*="user" i], input[name*="user" i], input[name*="email" i], input[id*="email" i], input[type="text"]');
+                    post({ type: 'velo_save_login', host: location.hostname, user: userInp ? (userInp.value || '') : '', pass: pw.value });
+                    return;
+                }
+                const ccInp = scope.querySelector('input[autocomplete="cc-number"], input[name*="card" i], input[id*="card" i], input[name*="tarjeta" i], input[placeholder*="tarjeta" i], input[placeholder*="card" i]');
+                if (ccInp) {
+                    const digits = (ccInp.value || '').replace(/\D/g, '');
+                    if (digits.length >= 13 && digits.length <= 19) {
+                        const expInp = scope.querySelector('input[autocomplete="cc-exp"], input[name*="exp" i], input[placeholder*="MM" i]');
+                        const nameInp = scope.querySelector('input[autocomplete="cc-name"], input[name*="holder" i], input[name*="titular" i]');
+                        post({ type: 'velo_save_card', number: digits, expiry: expInp ? (expInp.value || '') : '', holder: nameInp ? (nameInp.value || '') : '' });
+                    }
+                }
+            };
+            document.addEventListener('submit', (e) => scanAndSend(e.target), true);
+            document.addEventListener('click', (e) => {
+                const btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"]') : null;
+                if (btn) scanAndSend(btn.form || document);
+            }, true);
+        })();
+        """;
+
+    private void OnWebViewAutofillMessage(VeloTab tab, string rawJson)
+    {
+        if (_isIncognito || string.IsNullOrWhiteSpace(rawJson)) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            JsonElement root = doc.RootElement;
+            if (!root.TryGetProperty("type", out JsonElement typeEl)) return;
+            string kind = typeEl.GetString() ?? "";
+
+            if (kind == "velo_save_login")
+            {
+                string host = root.TryGetProperty("host", out var hEl) ? (hEl.GetString() ?? tab.FirstPartyHost) : tab.FirstPartyHost;
+                string user = root.TryGetProperty("user", out var uEl) ? (uEl.GetString() ?? "") : "";
+                string pass = root.TryGetProperty("pass", out var pEl) ? (pEl.GetString() ?? "") : "";
+                if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(pass)) return;
+
+                bool exists = _vault.Logins.Any(l =>
+                    l.Host.Equals(host, StringComparison.OrdinalIgnoreCase) &&
+                    l.Username.Equals(user, StringComparison.OrdinalIgnoreCase) &&
+                    l.Password == pass);
+                if (exists) return;
+
+                ShowSavePrompt(
+                    $"¿Guardar contraseña en {host}?",
+                    string.IsNullOrWhiteSpace(user) ? "Contraseña detectada al iniciar sesión" : $"Usuario: {user}",
+                    () =>
+                    {
+                        _vault.Logins.RemoveAll(l => l.Host.Equals(host, StringComparison.OrdinalIgnoreCase) && l.Username.Equals(user, StringComparison.OrdinalIgnoreCase));
+                        _vault.Logins.Insert(0, new VeloSavedLogin { Host = host, Username = user, Password = pass });
+                        VeloAutofillVault.Save(_vault);
+                    });
+            }
+            else if (kind == "velo_save_card")
+            {
+                string num = root.TryGetProperty("number", out var nEl) ? (nEl.GetString() ?? "") : "";
+                string exp = root.TryGetProperty("expiry", out var eEl) ? (eEl.GetString() ?? "") : "";
+                string holder = root.TryGetProperty("holder", out var hoEl) ? (hoEl.GetString() ?? "") : "";
+                if (num.Length < 13) return;
+
+                string last4 = num[^4..];
+                if (_vault.Cards.Any(c => c.Number == num)) return;
+
+                ShowSavePrompt(
+                    $"¿Guardar tarjeta terminada en {last4}?",
+                    string.IsNullOrWhiteSpace(exp) ? "Autocompletar seguro (sin CVV)" : $"Vence: {exp} · Sin CVV",
+                    () =>
+                    {
+                        _vault.Cards.Insert(0, new VeloSavedCard { Number = num, Expiry = exp, Holder = holder });
+                        VeloAutofillVault.Save(_vault);
+                    });
+            }
+        }
+        catch { }
+    }
+
+    private void ShowSavePrompt(string title, string subtitle, Action onSave)
+    {
+        if (_savePromptPopup != null)
+        {
+            Controls.Remove(_savePromptPopup);
+            _savePromptPopup.Dispose();
+            _savePromptPopup = null;
+        }
+
+        var toast = new VeloSavePromptToast(title, subtitle, "Guardar")
+        {
+            Location = new Point(Width - 434, _headerBar.Height + _toolbarPanel.Height + (_restoreSessionPopup != null ? 84 : 10))
+        };
+
+        void Dismiss()
+        {
+            if (_savePromptPopup == toast)
+            {
+                Controls.Remove(toast);
+                toast.Dispose();
+                _savePromptPopup = null;
+            }
+        }
+
+        toast.Dismissed += Dismiss;
+        toast.ActionClicked += () =>
+        {
+            onSave();
+            Dismiss();
+        };
+
+        _savePromptPopup = toast;
+        Controls.Add(toast);
+        toast.BringToFront();
+    }
+
+    private void OpenVaultDialog()
+    {
+        using var dlg = new Form
+        {
+            Text = "Bóveda de Contraseñas y Tarjetas (DPAPI)",
+            Size = new Size(470, 420),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = UiPalette.BrushPopoverBg.Color,
+            ForeColor = Color.FromArgb(241, 245, 255)
+        };
+        dlg.Load += (_, _) => NativeWin32.ApplyModernDarkFrame(dlg.Handle, rounded: true);
+
+        var title = new Label
+        {
+            Text = $"Bóveda Velo ({_vault.Logins.Count} contraseñas · {_vault.Cards.Count} tarjetas)",
+            Font = UiPalette.FontTitleBold,
+            ForeColor = Color.FromArgb(0, 221, 255),
+            AutoSize = true,
+            Location = new Point(18, 16)
+        };
+
+        var list = new ListBox
+        {
+            Location = new Point(18, 48),
+            Size = new Size(418, 260),
+            BackColor = UiPalette.BrushAddressBg.Color,
+            ForeColor = Color.FromArgb(241, 245, 255),
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = UiPalette.FontRowRegular
+        };
+
+        void RefreshList()
+        {
+            list.Items.Clear();
+            foreach (var l in _vault.Logins)
+                list.Items.Add($"[Clave] {l.Host} — {l.Username}");
+            foreach (var c in _vault.Cards)
+                list.Items.Add($"[Tarjeta] •••• {c.Last4} ({(string.IsNullOrWhiteSpace(c.Expiry) ? "Sin venc." : c.Expiry)})");
+            if (list.Items.Count == 0)
+                list.Items.Add("Todavía no guardaste contraseñas ni tarjetas.");
+        }
+        RefreshList();
+
+        var btnFill = new Button
+        {
+            Text = "Rellenar en esta página",
+            Size = new Size(165, 32),
+            Location = new Point(18, 322),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(0, 221, 255),
+            ForeColor = Color.FromArgb(18, 20, 26),
+            Font = UiPalette.FontChip,
+            Cursor = Cursors.Hand
+        };
+        btnFill.FlatAppearance.BorderSize = 0;
+        btnFill.Click += (_, _) =>
+        {
+            int idx = list.SelectedIndex;
+            if (idx < 0 || _activeTab?.View.CoreWebView2 == null) return;
+            if (idx < _vault.Logins.Count)
+            {
+                var l = _vault.Logins[idx];
+                string uJson = JsonSerializer.Serialize(l.Username);
+                string pJson = JsonSerializer.Serialize(l.Password);
+                _ = _activeTab.View.CoreWebView2.ExecuteScriptAsync(
+                    $"(() => {{ const u = document.querySelector('input[type=\"email\"], input[autocomplete*=\"user\" i], input[name*=\"user\" i], input[type=\"text\"]'); const p = document.querySelector('input[type=\"password\"]'); const setV = (el, val) => {{ if (!el) return; el.focus(); el.value = val; el.dispatchEvent(new Event('input', {{bubbles:true}})); el.dispatchEvent(new Event('change', {{bubbles:true}})); }}; setV(u, {uJson}); setV(p, {pJson}); }})();");
+                dlg.Close();
+            }
+            else
+            {
+                int cIdx = idx - _vault.Logins.Count;
+                if (cIdx >= 0 && cIdx < _vault.Cards.Count)
+                {
+                    var c = _vault.Cards[cIdx];
+                    string nJson = JsonSerializer.Serialize(c.Number);
+                    string eJson = JsonSerializer.Serialize(c.Expiry);
+                    string hJson = JsonSerializer.Serialize(c.Holder);
+                    _ = _activeTab.View.CoreWebView2.ExecuteScriptAsync(
+                        $"(() => {{ const setV = (sel, val) => {{ const el = document.querySelector(sel); if (!el || !val) return; el.focus(); el.value = val; el.dispatchEvent(new Event('input', {{bubbles:true}})); el.dispatchEvent(new Event('change', {{bubbles:true}})); }}; setV('input[autocomplete=\"cc-number\"], input[name*=\"card\" i], input[name*=\"tarjeta\" i]', {nJson}); setV('input[autocomplete=\"cc-exp\"], input[name*=\"exp\" i]', {eJson}); setV('input[autocomplete=\"cc-name\"], input[name*=\"holder\" i], input[name*=\"titular\" i]', {hJson}); }})();");
+                    dlg.Close();
+                }
+            }
+        };
+
+        var btnGPay = new Button
+        {
+            Text = "Google Pay",
+            Size = new Size(110, 32),
+            Location = new Point(192, 322),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = UiPalette.BrushRowIdle.Color,
+            ForeColor = Color.FromArgb(241, 245, 255),
+            Font = UiPalette.FontChip,
+            Cursor = Cursors.Hand
+        };
+        btnGPay.Click += (_, _) =>
+        {
+            dlg.Close();
+            _ = CreateNewTabAsync("https://pay.google.com/");
+        };
+
+        var btnDel = new Button
+        {
+            Text = "Borrar",
+            Size = new Size(125, 32),
+            Location = new Point(311, 322),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(58, 26, 32),
+            ForeColor = Color.FromArgb(248, 113, 113),
+            Font = UiPalette.FontChip,
+            Cursor = Cursors.Hand
+        };
+        btnDel.Click += (_, _) =>
+        {
+            int idx = list.SelectedIndex;
+            if (idx < 0) return;
+            if (idx < _vault.Logins.Count) _vault.Logins.RemoveAt(idx);
+            else if (idx - _vault.Logins.Count < _vault.Cards.Count) _vault.Cards.RemoveAt(idx - _vault.Logins.Count);
+            VeloAutofillVault.Save(_vault);
+            RefreshList();
+        };
+
+        dlg.Controls.Add(title);
+        dlg.Controls.Add(list);
+        dlg.Controls.Add(btnFill);
+        dlg.Controls.Add(btnGPay);
+        dlg.Controls.Add(btnDel);
+        dlg.ShowDialog(this);
+    }
+
     private static string ThemeFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "VeloBrowser", "theme.txt");
@@ -3093,6 +3629,11 @@ internal sealed class VeloWindow : Form
         {
             _restoreSessionPopup.BackColor = UiPalette.BrushPopoverBg.Color;
             _restoreSessionPopup.Invalidate();
+        }
+        if (_savePromptPopup != null)
+        {
+            _savePromptPopup.BackColor = UiPalette.BrushPopoverBg.Color;
+            _savePromptPopup.Invalidate();
         }
         _shieldPopover.Invalidate();
         _downloadsPopover.Invalidate();
@@ -3621,11 +4162,18 @@ internal sealed class VeloWindow : Form
         }
         core.Settings.UserAgent = _cleanChromeUserAgent;
 
-        core.Settings.IsGeneralAutofillEnabled = false;
-        core.Settings.IsPasswordAutosaveEnabled = false;
+        core.Settings.IsGeneralAutofillEnabled = !_isIncognito;
+        core.Settings.IsPasswordAutosaveEnabled = !_isIncognito;
+        core.Settings.IsWebMessageEnabled = true;
         core.Settings.AreBrowserAcceleratorKeysEnabled = true;
         core.Settings.IsSwipeNavigationEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
+
+        if (!_isIncognito)
+        {
+            core.WebMessageReceived += (_, args) => OnWebViewAutofillMessage(tab, args.TryGetWebMessageAsString());
+            _ = core.AddScriptToExecuteOnDocumentCreatedAsync(VeloAutofillFormScript);
+        }
 
         // Interactive per-site permission prompt (Clipboard, Camera, Mic, Geolocation, Notifications, etc.)
         core.PermissionRequested += (_, e) =>
