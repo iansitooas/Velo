@@ -1506,6 +1506,250 @@ internal sealed class VeloTabTooltip : Control
     }
 }
 
+// Sleek Firefox/Chrome-style rounded 3-dot Menu Popover (theme-synced, vector icons, aligned shortcuts, inline Zoom bar)
+internal sealed class VeloMenuPopover : Control
+{
+    private readonly record struct MenuEntry(string Id, string Label, string Shortcut, bool IsSeparator = false, bool IsZoomRow = false);
+
+    private static readonly MenuEntry[] Entries =
+    {
+        new("newtab",    "Nueva pestaña",            "Ctrl+T"),
+        new("incognito", "Nueva ventana privada",    "Ctrl+Shift+N"),
+        new("reopen",    "Reabrir pestaña cerrada",  "Ctrl+Shift+T"),
+        new("", "", "", IsSeparator: true),
+        new("bookmarks", "Barra de marcadores",      "Ctrl+Shift+B"),
+        new("downloads", "Descargas",                "Ctrl+J"),
+        new("vault",     "Contraseñas y Tarjetas",   ""),
+        new("import",    "Importar de navegadores",  ""),
+        new("", "", "", IsSeparator: true),
+        new("find",      "Buscar en la página",      "Ctrl+F"),
+        new("zoom",      "Zoom",                     "", IsZoomRow: true),
+        new("", "", "", IsSeparator: true),
+        new("shield",    "Configuración y Escudo",   "")
+    };
+
+    private readonly Rectangle[] _rowBounds = new Rectangle[Entries.Length];
+    private GraphicsPath? _cachedCard;
+    private int _hoveredRow = -1;
+    private int _hoveredZoomBtn = -1; // 0:-, 1:%, 2:+, 3:fullscreen
+    private int _zoomRowIndex = -1;
+
+    public int ZoomPercent { get; set; } = 100;
+    public event Action<string>? ItemActivated;
+
+    public VeloMenuPopover()
+    {
+        int y = 10;
+        for (int i = 0; i < Entries.Length; i++)
+        {
+            if (Entries[i].IsSeparator)
+            {
+                _rowBounds[i] = new Rectangle(12, y + 4, 286 - 24, 1);
+                y += 9;
+            }
+            else
+            {
+                if (Entries[i].IsZoomRow) _zoomRowIndex = i;
+                _rowBounds[i] = new Rectangle(8, y, 286 - 16, 32);
+                y += 34;
+            }
+        }
+        Size = new Size(286, y + 8);
+        Visible = false;
+        Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = UiPalette.BrushPopoverBg.Color;
+        Region = UiGeometry.CreateRoundedRegion(new RectangleF(0, 0, Width, Height), 14f);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _cachedCard?.Dispose();
+            Region?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private Rectangle GetZoomControlBounds(int btnIdx)
+    {
+        int y = _zoomRowIndex >= 0 ? _rowBounds[_zoomRowIndex].Y + 3 : 0;
+        return btnIdx switch
+        {
+            0 => new Rectangle(Width - 156, y, 28, 26), // -
+            1 => new Rectangle(Width - 124, y, 48, 26), // 100%
+            2 => new Rectangle(Width - 72,  y, 28, 26), // +
+            _ => new Rectangle(Width - 40,  y, 28, 26), // F11 fullscreen
+        };
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        int hovRow = -1;
+        int hovZoom = -1;
+        for (int i = 0; i < Entries.Length; i++)
+        {
+            if (Entries[i].IsSeparator) continue;
+            if (_rowBounds[i].Contains(e.Location))
+            {
+                hovRow = i;
+                if (Entries[i].IsZoomRow)
+                {
+                    for (int z = 0; z < 4; z++)
+                    {
+                        if (GetZoomControlBounds(z).Contains(e.Location)) { hovZoom = z; break; }
+                    }
+                }
+                break;
+            }
+        }
+        if (hovRow != _hoveredRow || hovZoom != _hoveredZoomBtn)
+        {
+            _hoveredRow = hovRow;
+            _hoveredZoomBtn = hovZoom;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        if (_hoveredRow != -1 || _hoveredZoomBtn != -1)
+        {
+            _hoveredRow = -1;
+            _hoveredZoomBtn = -1;
+            Invalidate();
+        }
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        for (int i = 0; i < Entries.Length; i++)
+        {
+            if (Entries[i].IsSeparator || !_rowBounds[i].Contains(e.Location)) continue;
+            if (Entries[i].IsZoomRow)
+            {
+                for (int z = 0; z < 4; z++)
+                {
+                    if (GetZoomControlBounds(z).Contains(e.Location))
+                    {
+                        string id = z switch { 0 => "zoom_out", 1 => "zoom_reset", 2 => "zoom_in", _ => "fullscreen" };
+                        ItemActivated?.Invoke(id);
+                        Invalidate();
+                        return;
+                    }
+                }
+                return;
+            }
+            ItemActivated?.Invoke(Entries[i].Id);
+            return;
+        }
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+        _cachedCard ??= UiGeometry.CreateRoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 14f);
+        g.FillPath(UiPalette.BrushPopoverBg, _cachedCard);
+        g.DrawPath(UiPalette.PenPopoverBorder, _cachedCard);
+
+        for (int i = 0; i < Entries.Length; i++)
+        {
+            MenuEntry item = Entries[i];
+            Rectangle r = _rowBounds[i];
+            if (item.IsSeparator)
+            {
+                g.DrawLine(UiPalette.PenDivider, r.X, r.Y, r.Right, r.Y);
+                continue;
+            }
+
+            if (item.IsZoomRow)
+            {
+                g.DrawString("Zoom", UiPalette.FontRowRegular, UiPalette.BrushTextPrimary, new RectangleF(r.X + 12, r.Y, 90, r.Height), UiPalette.FormatLeftEllipsis);
+                string[] labels = { "−", $"{ZoomPercent}%", "+", "⛶" };
+                for (int z = 0; z < 4; z++)
+                {
+                    Rectangle zb = GetZoomControlBounds(z);
+                    using GraphicsPath zp = UiGeometry.CreateRoundedRect(zb, 7f);
+                    g.FillPath(_hoveredZoomBtn == z ? UiPalette.BrushChipHover : UiPalette.BrushChipIdle, zp);
+                    g.DrawString(labels[z], UiPalette.FontChip, _hoveredZoomBtn == z ? UiPalette.BrushTextPrimary : UiPalette.BrushTextMuted, zb, UiPalette.FormatCenter);
+                }
+                continue;
+            }
+
+            if (i == _hoveredRow)
+            {
+                using GraphicsPath hp = UiGeometry.CreateRoundedRect(r, 8f);
+                g.FillPath(UiPalette.BrushRowHover, hp);
+            }
+
+            // Crisp dot/accent indicator on left
+            float icx = r.X + 16f;
+            float icy = r.Y + r.Height / 2f;
+            Pen iconPen = i == _hoveredRow ? UiPalette.PenDownloadCyan : UiPalette.PenActionIcon;
+            DrawEntryIcon(g, item.Id, icx, icy, iconPen);
+
+            g.DrawString(item.Label, UiPalette.FontRowRegular, UiPalette.BrushTextPrimary, new RectangleF(r.X + 32, r.Y, r.Width - 110, r.Height), UiPalette.FormatLeftEllipsis);
+            if (!string.IsNullOrEmpty(item.Shortcut))
+            {
+                g.DrawString(item.Shortcut, UiPalette.FontSub, UiPalette.BrushTextSubtle, new RectangleF(r.Right - 96, r.Y, 86, r.Height), UiPalette.FormatRight);
+            }
+        }
+    }
+
+    private static void DrawEntryIcon(Graphics g, string id, float cx, float cy, Pen p)
+    {
+        switch (id)
+        {
+            case "newtab":
+                g.DrawLine(p, cx - 4f, cy, cx + 4f, cy);
+                g.DrawLine(p, cx, cy - 4f, cx, cy + 4f);
+                break;
+            case "incognito":
+                g.DrawEllipse(p, cx - 4.5f, cy - 4.5f, 9f, 9f);
+                g.DrawLine(p, cx - 2f, cy, cx + 2f, cy);
+                break;
+            case "reopen":
+                g.DrawArc(p, cx - 4.5f, cy - 4.5f, 9f, 9f, 45f, 270f);
+                break;
+            case "bookmarks":
+                g.DrawRectangle(p, cx - 4.5f, cy - 4f, 9f, 8f);
+                g.DrawLine(p, cx - 4.5f, cy - 1.5f, cx + 4.5f, cy - 1.5f);
+                break;
+            case "downloads":
+                g.DrawLine(p, cx, cy - 4.5f, cx, cy + 2.5f);
+                g.DrawLine(p, cx - 3.5f, cy + 4.5f, cx + 3.5f, cy + 4.5f);
+                break;
+            case "vault":
+                g.DrawEllipse(p, cx - 4f, cy - 3f, 5f, 5f);
+                g.DrawLine(p, cx + 1f, cy - 0.5f, cx + 5f, cy - 0.5f);
+                break;
+            case "import":
+                g.DrawLine(p, cx - 4f, cy, cx + 3f, cy);
+                g.DrawLine(p, cx + 0.5f, cy - 3f, cx + 3.5f, cy);
+                g.DrawLine(p, cx + 0.5f, cy + 3f, cx + 3.5f, cy);
+                break;
+            case "find":
+                g.DrawEllipse(p, cx - 4.5f, cy - 4.5f, 7f, 7f);
+                g.DrawLine(p, cx + 1.5f, cy + 1.5f, cx + 4.5f, cy + 4.5f);
+                break;
+            default:
+                g.DrawEllipse(p, cx - 4f, cy - 4f, 8f, 8f);
+                break;
+        }
+    }
+}
+
 // Sleek Firefox Proton Dark floating toast for restoring previous session tabs (hover-pauses auto-dismiss)
 internal sealed class VeloRestoreToast : Control
 {
@@ -2853,7 +3097,7 @@ internal sealed class VeloWindow : Form
     private readonly VectorIconButton _downloadsBtn;
     private readonly VectorIconButton _shieldBtn;
     private readonly VectorIconButton _menuBtn;
-    private readonly ContextMenuStrip _browserMenu;
+    private readonly VeloMenuPopover _menuPopover;
     private readonly VeloDownloadsPopover _downloadsPopover;
     private readonly VeloShieldPopover _shieldPopover;
     private readonly VeloOmniboxDropdown _omniboxDropdown;
@@ -3115,12 +3359,9 @@ internal sealed class VeloWindow : Form
             PressBg = Color.FromArgb(40, 50, 70)
         };
 
-        _browserMenu = BuildStandardBrowserMenu();
-        _menuBtn.Click += (_, _) =>
-        {
-            HideAllPopovers();
-            _browserMenu.Show(_menuBtn, new Point(_menuBtn.Width - _browserMenu.Width, _menuBtn.Height + 4));
-        };
+        _menuPopover = new VeloMenuPopover();
+        _menuPopover.ItemActivated += OnMenuAction;
+        _menuBtn.Click += (_, _) => ToggleMenuPopover();
 
         _toolbarPanel.Controls.Add(_backBtn);
         _toolbarPanel.Controls.Add(_forwardBtn);
@@ -3206,6 +3447,7 @@ internal sealed class VeloWindow : Form
         Controls.Add(_tabTooltip);
         Controls.Add(_findBar);
         Controls.Add(_omniboxDropdown);
+        Controls.Add(_menuPopover);
         Controls.Add(_downloadsPopover);
         Controls.Add(_shieldPopover);
         Controls.Add(_contentContainer);
@@ -3688,6 +3930,7 @@ internal sealed class VeloWindow : Form
         _shieldPopover.ActiveThemeColor = baseColor;
         _shieldPopover.BackColor = UiPalette.BrushPopoverBg.Color;
         _downloadsPopover.BackColor = UiPalette.BrushPopoverBg.Color;
+        _menuPopover.BackColor = UiPalette.BrushPopoverBg.Color;
         _tabTooltip.BackColor = UiPalette.BrushPopoverBg.Color;
         _omniboxDropdown.BackColor = UiPalette.BrushPopoverBg.Color;
         if (_restoreSessionPopup != null)
@@ -3702,6 +3945,7 @@ internal sealed class VeloWindow : Form
         }
         _shieldPopover.Invalidate();
         _downloadsPopover.Invalidate();
+        _menuPopover.Invalidate();
 
         if (saveToDisk)
         {
@@ -3767,6 +4011,30 @@ internal sealed class VeloWindow : Form
         if (_omniboxDropdown != null && _omniboxDropdown.Visible)
         {
             _omniboxDropdown.Visible = false;
+        }
+        if (_menuPopover != null && _menuPopover.Visible)
+        {
+            _menuPopover.Visible = false;
+            _menuBtn.IsActiveToggle = false;
+            _menuBtn.Invalidate();
+        }
+    }
+
+    private void ToggleMenuPopover()
+    {
+        if (_menuPopover.Visible)
+        {
+            HideAllPopovers();
+        }
+        else
+        {
+            HideAllPopovers();
+            _menuPopover.ZoomPercent = _activeTab != null ? (int)Math.Round(_activeTab.View.ZoomFactor * 100) : 100;
+            _menuPopover.Location = new Point(Width - _menuPopover.Width - 10, _headerBar.Height + _toolbarPanel.Height + 4);
+            _menuBtn.IsActiveToggle = true;
+            _menuBtn.Invalidate();
+            _menuPopover.Visible = true;
+            _menuPopover.BringToFront();
         }
     }
 
@@ -3836,6 +4104,10 @@ internal sealed class VeloWindow : Form
         if (_downloadsPopover != null && _downloadsPopover.Visible)
         {
             _downloadsPopover.Location = new Point(Width - _downloadsPopover.Width - 86, _headerBar.Height + _toolbarPanel.Height + 4);
+        }
+        if (_menuPopover != null && _menuPopover.Visible)
+        {
+            _menuPopover.Location = new Point(Width - _menuPopover.Width - 10, _headerBar.Height + _toolbarPanel.Height + 4);
         }
         if (_omniboxDropdown != null)
         {
@@ -4799,82 +5071,48 @@ internal sealed class VeloWindow : Form
         tab.TabPill.Invalidate();
     }
 
-    private ContextMenuStrip BuildStandardBrowserMenu()
+    private void OnMenuAction(string id)
     {
-        var menu = new ContextMenuStrip
+        if (id is "zoom_in" or "zoom_out" or "zoom_reset")
         {
-            ShowImageMargin = false,
-            BackColor = Color.FromArgb(43, 42, 51),
-            ForeColor = Color.FromArgb(241, 245, 255),
-            Font = UiPalette.FontRowRegular,
-            Renderer = new VeloDarkMenuRenderer()
-        };
-
-        void AddItem(string text, Action onClick)
-        {
-            var item = new ToolStripMenuItem(text) { ForeColor = Color.FromArgb(241, 245, 255) };
-            item.Click += (_, _) => onClick();
-            menu.Items.Add(item);
+            if (_activeTab != null)
+            {
+                _activeTab.View.ZoomFactor = id switch
+                {
+                    "zoom_in" => Math.Min(3.0, _activeTab.View.ZoomFactor + 0.1),
+                    "zoom_out" => Math.Max(0.4, _activeTab.View.ZoomFactor - 0.1),
+                    _ => 1.0
+                };
+                _menuPopover.ZoomPercent = (int)Math.Round(_activeTab.View.ZoomFactor * 100);
+            }
+            return;
         }
 
-        AddItem("Nueva pestaña                    Ctrl+T", () => _ = CreateNewTabAsync("https://www.google.com/"));
-        AddItem("Nueva ventana privada     Ctrl+Shift+N", () =>
+        HideAllPopovers();
+        switch (id)
         {
-            var incog = new VeloWindow(Stopwatch.StartNew(), "https://www.google.com/", isIncognito: true);
-            incog.Show();
-        });
-        AddItem("Reabrir pestaña cerrada  Ctrl+Shift+T", () =>
-        {
-            if (_closedTabUrls.Count > 0) _ = CreateNewTabAsync(_closedTabUrls.Pop());
-        });
-        menu.Items.Add(new ToolStripSeparator());
-        AddItem("Barra de marcadores       Ctrl+Shift+B", () =>
-        {
-            _bookmarksBar.Visible = !_bookmarksBar.Visible;
-            if (_bookmarksBar.Visible) RebuildBookmarksBar();
-        });
-        AddItem("Descargas                              Ctrl+J", () => ToggleDownloadsPopover());
-        AddItem("Contraseñas y Tarjetas", () => OpenVaultDialog());
-        AddItem("Importar de Chrome / Brave / Firefox", () => OpenImportDataDialog());
-        menu.Items.Add(new ToolStripSeparator());
-        AddItem("Buscar en la página                Ctrl+F", () =>
-        {
-            _findBar.Location = new Point(Width - _findBar.Width - 18, _headerBar.Height + _toolbarPanel.Height + 8);
-            _findBar.OpenAndFocus();
-        });
-        AddItem("Acercar zoom (Ctrl +) / Restablecer (Ctrl 0)", () =>
-        {
-            if (_activeTab != null) _activeTab.View.ZoomFactor = Math.Min(3.0, _activeTab.View.ZoomFactor + 0.1);
-        });
-        AddItem("Alejar zoom (Ctrl -)", () =>
-        {
-            if (_activeTab != null) _activeTab.View.ZoomFactor = Math.Max(0.4, _activeTab.View.ZoomFactor - 0.1);
-        });
-        AddItem("Pantalla completa                     F11", () => SetFullScreenMode(!_isFullScreen));
-        menu.Items.Add(new ToolStripSeparator());
-        AddItem("Configuración y Escudo Velo", () => ToggleShieldPopover());
-
-        return menu;
-    }
-
-    private sealed class VeloDarkMenuRenderer : ToolStripProfessionalRenderer
-    {
-        public VeloDarkMenuRenderer() : base(new VeloDarkColorTable()) { }
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-        {
-            e.TextColor = Color.FromArgb(241, 245, 255);
-            base.OnRenderItemText(e);
+            case "newtab": _ = CreateNewTabAsync("https://www.google.com/"); break;
+            case "incognito":
+                var incog = new VeloWindow(Stopwatch.StartNew(), "https://www.google.com/", isIncognito: true);
+                incog.Show();
+                break;
+            case "reopen":
+                if (_closedTabUrls.Count > 0) _ = CreateNewTabAsync(_closedTabUrls.Pop());
+                break;
+            case "bookmarks":
+                _bookmarksBar.Visible = !_bookmarksBar.Visible;
+                if (_bookmarksBar.Visible) RebuildBookmarksBar();
+                break;
+            case "downloads": ToggleDownloadsPopover(); break;
+            case "vault": OpenVaultDialog(); break;
+            case "import": OpenImportDataDialog(); break;
+            case "find":
+                _findBar.Location = new Point(Width - _findBar.Width - 18, _headerBar.Height + _toolbarPanel.Height + 8);
+                _findBar.OpenAndFocus();
+                break;
+            case "fullscreen": SetFullScreenMode(!_isFullScreen); break;
+            case "shield": ToggleShieldPopover(); break;
         }
-    }
-
-    private sealed class VeloDarkColorTable : ProfessionalColorTable
-    {
-        public override Color MenuBorder => Color.FromArgb(82, 82, 94);
-        public override Color MenuItemBorder => Color.FromArgb(82, 82, 94);
-        public override Color MenuItemSelected => Color.FromArgb(66, 65, 77);
-        public override Color ToolStripDropDownBackground => Color.FromArgb(43, 42, 51);
-        public override Color SeparatorDark => Color.FromArgb(66, 65, 77);
-        public override Color SeparatorLight => Color.FromArgb(66, 65, 77);
     }
 
     private void OpenDefaultBrowserSettings()
