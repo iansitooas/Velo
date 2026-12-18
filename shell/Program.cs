@@ -3480,7 +3480,7 @@ internal sealed class VeloWindow : Form
         _fsHoverTimer = new System.Windows.Forms.Timer { Interval = 120 };
         _fsHoverTimer.Tick += (_, _) =>
         {
-            if (!_isFullScreen || IsDisposed) return;
+            if (!_isFullScreen || IsDisposed || Form.ActiveForm != this) return;
             Point pt = PointToClient(Cursor.Position);
             if (!_headerBar.Visible && pt.Y >= 0 && pt.Y <= 5 && pt.X >= 0 && pt.X <= Width)
             {
@@ -4244,7 +4244,9 @@ internal sealed class VeloWindow : Form
             _toolbarPanel.Visible = false;
             NativeWin32.ApplyModernDarkFrame(Handle, rounded: false);
 
-            TopMost = true;
+            // Never force TopMost=true in fullscreen so Alt+Tab / Win key can switch to other apps freely;
+            // borderless Bounds = screen.Bounds already covers the taskbar while Velo is active.
+            TopMost = false;
             Bounds = screen.Bounds;
             _contentContainer.BringToFront();
             _activeTab?.View.Focus();
