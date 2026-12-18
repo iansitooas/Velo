@@ -2610,6 +2610,7 @@ internal sealed class VeloWindow : Form
     private readonly Stopwatch _startupWatch;
     private readonly string _initialUrl;
     private readonly System.Windows.Forms.Timer _ramTrimTimer;
+    private readonly System.Windows.Forms.Timer _fsHoverTimer;
     private string _engineScriptlet = string.Empty;
     private string? _cleanChromeUserAgent;
 
@@ -2895,6 +2896,24 @@ internal sealed class VeloWindow : Form
         _ramTrimTimer = new System.Windows.Forms.Timer { Interval = 45_000 };
         _ramTrimTimer.Tick += (_, _) => NativeWin32.TrimEntireBrowserTreeWorkingSet();
         _ramTrimTimer.Start();
+
+        // Lightweight top-edge hover detector active ONLY during fullscreen so user can switch tabs with mouse
+        _fsHoverTimer = new System.Windows.Forms.Timer { Interval = 120 };
+        _fsHoverTimer.Tick += (_, _) =>
+        {
+            if (!_isFullScreen || IsDisposed) return;
+            Point pt = PointToClient(Cursor.Position);
+            if (!_headerBar.Visible && pt.Y >= 0 && pt.Y <= 5 && pt.X >= 0 && pt.X <= Width)
+            {
+                _headerBar.Visible = true;
+                _headerBar.BringToFront();
+                LayoutWindowControlButtons();
+            }
+            else if (_headerBar.Visible && pt.Y > _headerBar.Height + 16)
+            {
+                _headerBar.Visible = false;
+            }
+        };
     }
 
     private void OpenImportDataDialog()
@@ -3349,12 +3368,19 @@ internal sealed class VeloWindow : Form
             Bounds = screen.Bounds;
             _contentContainer.BringToFront();
             _activeTab?.View.Focus();
+            _fsHoverTimer.Start();
         }
         else
         {
+            _fsHoverTimer.Stop();
             TopMost = false;
             _headerBar.Visible = true;
             _toolbarPanel.Visible = true;
+
+            if (_activeTab?.View.CoreWebView2?.ContainsFullScreenElement == true)
+            {
+                _ = _activeTab.View.CoreWebView2.ExecuteScriptAsync("if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});");
+            }
 
             if (_wasMaximizedBeforeFullScreen)
             {
@@ -3996,12 +4022,21 @@ internal sealed class VeloWindow : Form
             _activeTab.View.Visible = false;
             if (_activeTab.View.CoreWebView2 != null)
             {
+                if (_activeTab.View.CoreWebView2.ContainsFullScreenElement)
+                {
+                    _ = _activeTab.View.CoreWebView2.ExecuteScriptAsync("if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});");
+                }
                 _activeTab.View.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
             }
             _activeTab.TabPill.IsActiveTab = false;
             _activeTab.TabPill.Invalidate();
             _activeTab.FreezeTimer.Stop();
             _activeTab.FreezeTimer.Start();
+        }
+
+        if (_isFullScreen && tab.View.CoreWebView2?.ContainsFullScreenElement != true)
+        {
+            SetFullScreenMode(false);
         }
 
         _activeTab = tab;
@@ -4074,7 +4109,7 @@ internal sealed class VeloWindow : Form
 
     private void ShowTabRamTooltip(VeloTab tab)
     {
-        if (_isFullScreen || tab.TabPill.IsDisposed) return;
+        if (!_headerBar.Visible || tab.TabPill.IsDisposed) return;
 
         long ramMb = 0;
         bool isPlaying = false;
