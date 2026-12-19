@@ -4561,9 +4561,9 @@ internal sealed class VeloWindow : Form
 
         try
         {
-            // Dark-capable sites render in Dark Mode; Strict native tracker blocking reduces JS/DOM RAM further
+            // Dark-capable sites render in Dark Mode; Balanced prevents breaking X, Gmail, OAuth & cross-site logins
             core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
-            core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Strict;
+            core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Balanced;
         }
         catch { }
 
@@ -4844,6 +4844,18 @@ internal sealed class VeloWindow : Form
             {
                 return;
             }
+        }
+
+        // Never block critical auth/login/SPA endpoints for Google Sign-In, Gmail, X/Twitter
+        if (hostSpan.Equals("accounts.google.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            hostSpan.Equals("mail.google.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            hostSpan.Equals("myaccount.google.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            hostSpan.Equals("x.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            hostSpan.Equals("twitter.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            hostSpan.EndsWith(".twimg.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            hostSpan.EndsWith(".x.com".AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            return;
         }
 
         if (RustAdblockFfi.ShouldBlock(urlSpan, hostSpan, tab.FirstPartyHost.AsSpan(), resourceType))
