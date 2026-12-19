@@ -724,6 +724,7 @@ internal sealed class VeloDownloadsPopover : Control
     private bool _hoverOpenFolderHeader;
     private bool _hoverClearHeader;
     private readonly bool _persistToDisk;
+    private readonly System.Windows.Forms.Timer _syncTimer;
 
     public event Action? ActiveDownloadsStateChanged;
 
@@ -742,7 +743,63 @@ internal sealed class VeloDownloadsPopover : Control
                  ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.ResizeRedraw, true);
         BackColor = UiPalette.BrushPopoverBg.Color;
+        _syncTimer = new System.Windows.Forms.Timer { Interval = 450 };
+        _syncTimer.Tick += (_, _) => SyncActiveDownloads();
         if (_persistToDisk) LoadSavedDownloads();
+    }
+
+    private void SyncActiveDownloads()
+    {
+        bool anyActive = false;
+        bool changed = false;
+        foreach (var entry in _entries)
+        {
+            if (entry.State != CoreWebView2DownloadState.InProgress || entry.Operation == null)
+                continue;
+            try
+            {
+                var st = entry.Operation.State;
+                long rec = entry.Operation.BytesReceived;
+                long tot = (long)(entry.Operation.TotalBytesToReceive ?? 0);
+                if (rec != entry.BytesReceived || (tot > 0 && tot != entry.TotalBytes) || st != entry.State)
+                {
+                    entry.BytesReceived = rec;
+                    if (tot > 0) entry.TotalBytes = tot;
+                    entry.State = st;
+                    changed = true;
+                }
+                if (st != CoreWebView2DownloadState.InProgress)
+                {
+                    if (st == CoreWebView2DownloadState.Completed)
+                    {
+                        if (File.Exists(entry.ResultFilePath))
+                        {
+                            try { entry.BytesReceived = Math.Max(entry.BytesReceived, new FileInfo(entry.ResultFilePath).Length); } catch { }
+                        }
+                        if (entry.TotalBytes <= 0) entry.TotalBytes = entry.BytesReceived;
+                        SaveCompletedDownloads();
+                    }
+                    entry.Operation = null;
+                    entry.SpeedBytesPerSec = 0;
+                    changed = true;
+                }
+                else
+                {
+                    anyActive = true;
+                }
+            }
+            catch
+            {
+                entry.Operation = null;
+                changed = true;
+            }
+        }
+        if (!anyActive) _syncTimer.Stop();
+        if (changed)
+        {
+            ActiveDownloadsStateChanged?.Invoke();
+            if (Visible) Invalidate();
+        }
     }
 
     public bool HasActiveDownloads => _entries.Any(e => e.State == CoreWebView2DownloadState.InProgress);
@@ -855,8 +912,9 @@ internal sealed class VeloDownloadsPopover : Control
 
             SafeUi(() =>
             {
+                if (entry.State != CoreWebView2DownloadState.InProgress) return;
                 entry.BytesReceived = received;
-                entry.TotalBytes = total;
+                if (total > 0) entry.TotalBytes = total;
                 entry.SpeedBytesPerSec = speed;
                 if (Visible && tick - entry.LastPaintTick >= 50)
                 {
@@ -875,7 +933,7 @@ internal sealed class VeloDownloadsPopover : Control
             SafeUi(() =>
             {
                 entry.State = st;
-                entry.BytesReceived = received;
+                entry.BytesReceived = Math.Max(received, entry.BytesReceived);
                 if (total > 0) entry.TotalBytes = total;
                 if (st != CoreWebView2DownloadState.InProgress)
                 {
@@ -883,13 +941,21 @@ internal sealed class VeloDownloadsPopover : Control
                     entry.Operation = null;
                     entry.SpeedBytesPerSec = 0;
                     if (st == CoreWebView2DownloadState.Completed)
+                    {
+                        if (File.Exists(entry.ResultFilePath))
+                        {
+                            try { entry.BytesReceived = Math.Max(entry.BytesReceived, new FileInfo(entry.ResultFilePath).Length); } catch { }
+                        }
+                        if (entry.TotalBytes <= 0) entry.TotalBytes = entry.BytesReceived;
                         SaveCompletedDownloads();
+                    }
                 }
                 ActiveDownloadsStateChanged?.Invoke();
                 if (Visible) Invalidate();
             });
         };
 
+        _syncTimer.Start();
         ActiveDownloadsStateChanged?.Invoke();
         Invalidate();
     }
@@ -2996,6 +3062,8 @@ internal sealed class VeloPopupWindow : Form
         Load += (_, _) => NativeWin32.ApplyModernDarkFrame(Handle, rounded: true);
     }
 
+    public event Action<CoreWebView2DownloadStartingEventArgs>? DownloadRequested;
+
     public void AttachCoreEvents(CoreWebView2 core, string? cleanUserAgent)
     {
         if (!string.IsNullOrEmpty(cleanUserAgent))
@@ -3003,6 +3071,8 @@ internal sealed class VeloPopupWindow : Form
             core.Settings.UserAgent = cleanUserAgent;
         }
         core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+        core.Settings.IsStatusBarEnabled = false;
+        core.DownloadStarting += (_, e) => DownloadRequested?.Invoke(e);
         try { core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark; } catch { }
 
         core.DocumentTitleChanged += (_, _) =>
@@ -4744,6 +4814,7 @@ internal sealed class VeloWindow : Form
                     popup.Show(this);
                     await popup.WebView.EnsureCoreWebView2Async(_webViewEnv);
                     popup.AttachCoreEvents(popup.WebView.CoreWebView2, _cleanChromeUserAgent);
+                    popup.DownloadRequested += OnDownloadStarting;
                     e.NewWindow = popup.WebView.CoreWebView2;
                 }
                 else
@@ -4765,6 +4836,7 @@ internal sealed class VeloWindow : Form
     private void OnDownloadStarting(CoreWebView2DownloadStartingEventArgs e)
     {
         e.Handled = true;
+        e.Cancel = false;
 
         string downloadsDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
