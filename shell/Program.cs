@@ -4954,10 +4954,12 @@ internal sealed class VeloWindow : Form
     {
         tab.FreezeTimer.Stop();
 
-        if (_activeTab == tab || tab.IsFrozen || tab.View.CoreWebView2 == null)
+        if (_activeTab == tab || tab.IsFrozen || tab.View.IsDisposed || tab.View.CoreWebView2 == null)
             return;
 
-        if (tab.View.CoreWebView2.IsDocumentPlayingAudio)
+        bool isPlayingAudio = false;
+        try { isPlayingAudio = tab.View.CoreWebView2.IsDocumentPlayingAudio; } catch { return; }
+        if (isPlayingAudio)
         {
             tab.FreezeTimer.Start();
             return;
@@ -4988,7 +4990,7 @@ internal sealed class VeloWindow : Form
         if (_activeTab != null)
         {
             _activeTab.View.Visible = false;
-            if (_activeTab.View.CoreWebView2 != null)
+            if (!_activeTab.View.IsDisposed && _activeTab.View.CoreWebView2 != null)
             {
                 if (_activeTab.View.CoreWebView2.ContainsFullScreenElement)
                 {
