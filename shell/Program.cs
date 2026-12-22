@@ -4642,9 +4642,10 @@ internal sealed class VeloWindow : Form
             OnDownloadStarting(e);
         };
 
-        // HTTPS-First Auto-Upgrade for public domains (0 RAM overhead)
+        // HTTPS-First Auto-Upgrade for direct top-level public navigations (never interrupt redirects)
         core.NavigationStarting += (_, e) =>
         {
+            if (e.IsRedirected) return;
             if (e.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
             {
                 ReadOnlySpan<char> host = RustAdblockFfi.ExtractHostSpan(e.Uri.AsSpan());
