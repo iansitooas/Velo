@@ -3070,7 +3070,7 @@ internal sealed class VeloPopupWindow : Form
         {
             core.Settings.UserAgent = cleanUserAgent;
         }
-        core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
         core.DownloadStarting += (_, e) => DownloadRequested?.Invoke(e);
         try { core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark; } catch { }
@@ -4576,7 +4576,7 @@ internal sealed class VeloWindow : Form
         core.Settings.IsGeneralAutofillEnabled = !_isIncognito;
         core.Settings.IsPasswordAutosaveEnabled = !_isIncognito;
         core.Settings.IsWebMessageEnabled = true;
-        core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
         core.Settings.IsSwipeNavigationEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
 
@@ -4645,7 +4645,11 @@ internal sealed class VeloWindow : Form
             }
         };
 
-        core.DownloadStarting += (_, e) => OnDownloadStarting(e);
+        core.DownloadStarting += (_, e) =>
+        {
+            try { core.CloseDefaultDownloadDialog(); } catch { }
+            OnDownloadStarting(e);
+        };
 
         // HTTPS-First Auto-Upgrade for public domains (0 RAM overhead)
         core.NavigationStarting += (_, e) =>
