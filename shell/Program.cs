@@ -4564,8 +4564,8 @@ internal sealed class VeloWindow : Form
         }
         core.Settings.UserAgent = _cleanChromeUserAgent;
 
-        core.Settings.IsGeneralAutofillEnabled = !_isIncognito;
-        core.Settings.IsPasswordAutosaveEnabled = !_isIncognito;
+        core.Settings.IsGeneralAutofillEnabled = false;
+        core.Settings.IsPasswordAutosaveEnabled = false;
         core.Settings.IsWebMessageEnabled = true;
         core.Settings.AreBrowserAcceleratorKeysEnabled = false;
         core.Settings.IsSwipeNavigationEnabled = false;
