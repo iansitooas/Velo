@@ -108,26 +108,17 @@ internal static class NativeWin32
         }
     }
 
-    // Trims unused pages from both Velo.exe AND all Chromium WebView2 child processes
+    // Trims unused pages from Velo.exe without touching unrelated system WebView2 processes
     public static void TrimEntireBrowserTreeWorkingSet(bool compactGc = false)
     {
         try
         {
             if (compactGc)
             {
-                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
             }
             using Process proc = Process.GetCurrentProcess();
             K32EmptyWorkingSet(proc.Handle);
-
-            foreach (Process child in Process.GetProcessesByName("msedgewebview2"))
-            {
-                using (child)
-                {
-                    try { K32EmptyWorkingSet(child.Handle); } catch { }
-                }
-            }
         }
         catch
         {
