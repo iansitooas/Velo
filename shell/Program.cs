@@ -3122,19 +3122,16 @@ internal sealed class VeloWindow : Form
         "--process-per-site",
         "--renderer-process-limit=4",
         "--num-raster-threads=2",
-        "--disk-cache-size=33554432",
-        "--media-cache-size=16777216",
+        "--disk-cache-size=134217728",
+        "--media-cache-size=67108864",
         "--enable-quic",
         "--enable-tcp-fast-open",
         "--enable-async-dns",
         "--enable-gpu-rasterization",
         "--enable-oop-rasterization",
-        "--enable-checker-imaging",
         "--enable-accelerated-video-decode",
         "--enable-direct-composition-video-overlays",
-        "--js-flags=\"--maglev --sparkplug --turbofan --turbo-fast-api-calls --optimize-for-size --concurrent-recompilation --concurrent-marking --parallel-scavenge --lazy-feedback-allocation --wasm-tier-up --max-semi-space-size=8\"",
-        "--enable-features=V8VmFuture,ThreadedPreloadScanner,PrecompileInlineScripts,OptimizeDataUrls,CanvasOopRasterization,CompositeBGColorAnimation,MainThreadCompositingPriority,BlinkHeapCompaction,PartitionAllocMemoryReclaimer,CompressParkableStrings,BackForwardCache,HttpCacheNoVarySearch,AvoidUnnecessaryBeforeUnloadCheckSync,AlignWakeUps,QuickIntensiveWakeUpThrottlingAfterLoading,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
-        "--disable-features=Prerender2,NoStatePrefetch,NetworkPrediction,SpeculativeServiceWorkerWarmUp,OmniboxTriggerForPrerender2,OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,Translate,MediaRouter,CalculateNativeWinOcclusion,SafeBrowsing,ChromeLabs,SidePanelPinning,LensOverlay,SpareRendererForSitePerProcess,HeavyAdIntervention,PrivacySandboxSettings4,TopicsAPI,Fledge,AttributionReportingCrossAppWeb"
+        "--disable-features=OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,Translate,MediaRouter,ChromeLabs,SidePanelPinning,LensOverlay,PrivacySandboxSettings4,TopicsAPI,Fledge,AttributionReportingCrossAppWeb"
     });
 
     private static readonly HashSet<string> GoogleTrackingParams = new(StringComparer.OrdinalIgnoreCase)
@@ -4884,7 +4881,9 @@ internal sealed class VeloWindow : Form
     private void OnWebResourceRequested(VeloTab tab, CoreWebView2WebResourceRequestedEventArgs args)
     {
         CoreWebView2WebResourceContext ctx = args.ResourceContext;
-        if (ctx == CoreWebView2WebResourceContext.Media ||
+        // Never block main document navigations, fonts or media
+        if (ctx == CoreWebView2WebResourceContext.Document ||
+            ctx == CoreWebView2WebResourceContext.Media ||
             ctx == CoreWebView2WebResourceContext.Font)
         {
             return;
@@ -4935,16 +4934,14 @@ internal sealed class VeloWindow : Form
             return;
         }
 
+        // Strip only pure telemetry headers; keep session & Client Hints headers intact for Google One / Workspace / OAuth
         if (hostSpan.EndsWith("google.com".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
             hostSpan.EndsWith("googleapis.com".AsSpan(), StringComparison.OrdinalIgnoreCase))
         {
             CoreWebView2HttpRequestHeaders headers = args.Request.Headers;
             headers.RemoveHeader("X-Client-Data");
             headers.RemoveHeader("X-Chrome-UMA-Enabled");
-            headers.RemoveHeader("X-Chrome-Connected");
-            headers.RemoveHeader("X-Chrome-Variations");
             headers.RemoveHeader("RLZ-Header");
-            headers.RemoveHeader("Sec-CH-UA-Full-Version-List");
         }
     }
 
